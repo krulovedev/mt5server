@@ -26,9 +26,8 @@ async def get_accounts(mode: str = Query(None, description="real | demo | contes
     return [dict(r) for r in rows]
 
 from datetime import datetime, timedelta
-
-last_bals_update = None
-cached_historical = {}
+import time
+import asyncio
 
 @router.get("/api/latest")
 async def get_latest(mode: str = Query(None, description="real | demo | contest | all")):
@@ -44,162 +43,154 @@ async def get_latest(mode: str = Query(None, description="real | demo | contest 
             if acc_type != m:
                 continue
         entry = dict(data)
-        # ไม่คำนวณ realized เพื่อให้ response เร็วที่สุด frontend จะดึงแยกทีหลัง
-        entry["realized_today"] = None
-        entry["realized_week"] = None
-        entry["realized_all"] = None
+        # แนบ realized profit ที่คำนวณไว้แล้ว (ไม่ต้อง query เพิ่ม) เพื่อให้หน้าเว็บแสดงได้ทันที
+        rc = _realized_cache.get(alias) or {}
+        entry["realized_today"] = rc.get("realized_today")
+        entry["realized_week"]  = rc.get("realized_week")
+        entry["realized_all"]   = rc.get("realized_all")
+        entry["net_withdrawal"] = rc.get("net_withdrawal")
+        entry["net_deposit_since"] = rc.get("net_deposit_since")
+        entry["baseline_withdrawal"] = rc.get("baseline_withdrawal")
         entry["broker_offset"] = offsets.get(alias, 0)   # วินาที (broker_time - UTC)
         result.append(entry)
     return result
 
+# =====================================================================
+# REALIZED PROFIT (baseline ต่อ alias)
+# - query เดียวต่อ alias (11 index lookups) แทน 4 query แยก
+# - cache แยกต่อ alias + TTL 30 วิ → สลับโหมดไม่ทำให้แคชพัง
+# - แนบผลเข้า db.latest_cache เพื่อให้ /api/latest ตอบได้ทันที
+# =====================================================================
+_cached_historical = {}           # alias -> baseline (เก็บไว้ debug/อ้างอิง)
+_realized_cache = {}              # alias -> ผลลัพธ์ realized
+_realized_ts = {}                 # alias -> เวลาที่คำนวณ (epoch)
+_REALIZED_TTL = 8.0
+
+_BASELINE_SQL = """
+SELECT
+  (SELECT balance     FROM snapshots WHERE alias=$1 ORDER BY ts ASC  LIMIT 1) AS bf,
+  (SELECT withdrawal  FROM snapshots WHERE alias=$1 ORDER BY ts ASC  LIMIT 1) AS wf0,
+  (SELECT net_deposit FROM snapshots WHERE alias=$1 ORDER BY ts ASC  LIMIT 1) AS df0,
+  (SELECT withdrawal  FROM snapshots WHERE alias=$1 AND withdrawal  > 0 ORDER BY ts ASC LIMIT 1) AS wf_first,
+  (SELECT net_deposit FROM snapshots WHERE alias=$1 AND net_deposit > 0 ORDER BY ts ASC LIMIT 1) AS df_first,
+  (SELECT balance     FROM snapshots WHERE alias=$1 AND ts < $2 ORDER BY ts DESC LIMIT 1) AS bt,
+  (SELECT withdrawal  FROM snapshots WHERE alias=$1 AND ts < $2 ORDER BY ts DESC LIMIT 1) AS wt0,
+  (SELECT net_deposit FROM snapshots WHERE alias=$1 AND ts < $2 ORDER BY ts DESC LIMIT 1) AS dt0,
+  (SELECT balance     FROM snapshots WHERE alias=$1 AND ts < $3 ORDER BY ts DESC LIMIT 1) AS bw,
+  (SELECT withdrawal  FROM snapshots WHERE alias=$1 AND ts < $3 ORDER BY ts DESC LIMIT 1) AS ww0,
+  (SELECT net_deposit FROM snapshots WHERE alias=$1 AND ts < $3 ORDER BY ts DESC LIMIT 1) AS dw0
+"""
+
+def _broker_bounds(offsets, alias, now_utc):
+    """ขอบเขต Today/Week ตามเวล broker ของ alias"""
+    off = offsets.get(alias, 0)
+    bnow = now_utc + timedelta(seconds=off)
+    day_start = bnow.replace(hour=0, minute=0, second=0, microsecond=0)
+    week_start = day_start - timedelta(days=bnow.weekday())
+    return (day_start.strftime('%Y-%m-%dT%H:%M:%S'),
+            week_start.strftime('%Y-%m-%dT%H:%M:%S'))
+
+def _calc_realized(row, cur_bal, cur_w, cur_d):
+    bf = row["bf"]
+    if bf is None:
+        return None
+    wf = row["wf0"]
+    df = row["df0"] or 0.0
+    if (wf is None or wf == 0) and cur_w > 0 and row["wf_first"] is not None:
+        wf = row["wf_first"]
+    if df == 0 and cur_d > 0 and row["df_first"] is not None:
+        df = row["df_first"]
+    wf = wf or 0.0
+
+    bt = row["bt"] if row["bt"] is not None else bf
+    wt = row["wt0"] if row["wt0"] is not None else wf
+    dt = row["dt0"] or 0.0
+    bw = row["bw"] if row["bw"] is not None else bf
+    ww = row["ww0"] if row["ww0"] is not None else wf
+    dw = row["dw0"] or 0.0
+    if wt == 0 and cur_w > 0 and wf: wt = wf
+    if ww == 0 and cur_w > 0 and wf: ww = wf
+    if dt == 0 and cur_d > 0 and df: dt = df
+    if dw == 0 and cur_d > 0 and df: dw = df
+
+    net = cur_bal + cur_w - cur_d
+    return {
+        "realized_today": net - (bt + wt - dt),
+        "realized_week":  net - (bw + ww - dw),
+        "realized_all":   net - (bf + wf - df),
+        "net_withdrawal":    cur_w - wf,
+        "net_deposit_since": cur_d - df,
+        "baseline_withdrawal": wf,
+    }
+
+async def refresh_realized(force: bool = False):
+    """คำนวณเฉพาะ alias ที่ยังไม่มี/หมดอายุ (ทำแบบขนาน) แล้วแนบผลเข้า latest_cache"""
+    now_utc = datetime.utcnow()
+    tnow = time.time()
+    offsets = await db.get_broker_offsets()
+
+    todo = []
+    for alias in db.latest_cache.keys():
+        if not force and alias in _realized_cache and (tnow - _realized_ts.get(alias, 0)) < _REALIZED_TTL:
+            continue
+        todo.append(alias)
+
+    if todo and db.pool is not None:
+        sem = asyncio.Semaphore(6)
+
+        async def _one(alias):
+            async with sem:
+                data = db.latest_cache.get(alias) or {}
+                t_start, w_start = _broker_bounds(offsets, alias, now_utc)
+                try:
+                    async with db.pool.acquire() as conn:
+                        row = await conn.fetchrow(_BASELINE_SQL, alias, t_start, w_start)
+                    val = _calc_realized(row, data.get("balance") or 0.0,
+                                         data.get("withdrawal") or 0.0,
+                                         data.get("net_deposit") or 0.0) if row else None
+                except Exception as e:
+                    print("[realized] error", alias, e)
+                    return
+                if val is None:
+                    val = {"realized_today": None, "realized_week": None, "realized_all": None}
+                _realized_cache[alias] = val
+                _realized_ts[alias] = tnow
+                if alias in db.latest_cache:
+                    db.latest_cache[alias]["realized_today"] = val["realized_today"]
+                    db.latest_cache[alias]["realized_week"]  = val["realized_week"]
+                    db.latest_cache[alias]["realized_all"]   = val["realized_all"]
+
+        await asyncio.gather(*[_one(a) for a in todo])
+
+    for gone in [a for a in list(_realized_cache) if a not in db.latest_cache]:
+        _realized_cache.pop(gone, None)
+        _realized_ts.pop(gone, None)
+    return _realized_cache
+
+def invalidate_realized(alias: str = None):
+    if alias is None:
+        _realized_cache.clear(); _realized_ts.clear()
+    else:
+        _realized_cache.pop(alias, None); _realized_ts.pop(alias, None)
+
 @router.get("/api/realized-profits")
 async def get_stats_realized(mode: str = Query(None, description="real | demo | contest | all")):
-    """คำนวณกำไร realized โดยใช้ snapshot แรกสุดในฐานข้อมูลเป็น baseline (ไม่นับก่อนเริ่มบันทึก)"""
-    global last_bals_update, cached_historical
-    now = datetime.now(db.TZ_BANGKOK)
-    now_utc = datetime.utcnow()
-    offsets = await db.get_broker_offsets()   # alias -> offset เวลา broker (วินาที)
+    """กำไร realized — ตอบจากแคชทันที (background loop อัปเดตให้ทุก ~10 วิ)"""
+    # คำนวณเฉพาะกรณีแคชยังไม่มี alias ใหม่ (เช่น EA เพิ่งส่งครั้งแรก)
+    if db.latest_cache and any(a not in _realized_cache for a in db.latest_cache):
+        await refresh_realized()
 
     m = _mode_filter(mode)
     types = await db.get_account_types() if m else {}
 
-    def _allowed(alias):
-        if not m:
-            return True
-        t = db.latest_cache[alias].get("account_type") or types.get(alias, "unknown")
-        return t == m
-
-    # สร้าง/รีเฟรชแคช baseline — ต้องทำกับ "ทุก alias" เสมอ ห้ามกรองตามโหมด
-    # (เดิมกรองตามโหมด ทำให้ alias ของโหมดอื่นหลุดจากแคช → คืน null → หน้าเว็บขึ้น —)
-    missing = [a for a in db.latest_cache.keys() if a not in cached_historical]
-    if last_bals_update is None or (now - last_bals_update).total_seconds() > 300 or missing:
-        async with db.pool.acquire() as conn:
-            new_cache = dict(cached_historical)
-            for alias in db.latest_cache.keys():
-                # ขอบเขต Today/Week คำนวณด้วย "เวลา broker" ของบัญชีนั้น (ไม่ใช้เวลา Bangkok)
-                offset     = offsets.get(alias, 0)
-                broker_now = now_utc + timedelta(seconds=offset)
-                day_start  = broker_now.replace(hour=0, minute=0, second=0, microsecond=0)
-                week_start_dt = day_start - timedelta(days=broker_now.weekday())
-                today_start = day_start.strftime('%Y-%m-%dT%H:%M:%S')
-                week_start  = week_start_dt.strftime('%Y-%m-%dT%H:%M:%S')
-
-                current_w = db.latest_cache[alias].get("withdrawal", 0.0) or 0.0
-                current_d = db.latest_cache[alias].get("net_deposit", 0.0) or 0.0
-                
-                # Snapshot แรกสุดในฐานข้อมูล = baseline สำหรับ balance
-                row_first = await conn.fetchrow(
-                    "SELECT balance, withdrawal, net_deposit FROM snapshots WHERE alias=$1 ORDER BY ts ASC LIMIT 1",
-                    alias
-                )
-                
-                # หา withdrawal baseline ที่แท้จริง:
-                # หา withdrawal/deposit baseline ที่แท้จริง
-                wf_value = row_first["withdrawal"] if row_first else None
-                df_value = row_first["net_deposit"] if row_first else None
-                
-                if row_first and (wf_value is None or wf_value == 0) and current_w > 0:
-                    row_first_real_w = await conn.fetchrow(
-                        "SELECT withdrawal FROM snapshots WHERE alias=$1 AND withdrawal > 0 ORDER BY ts ASC LIMIT 1",
-                        alias
-                    )
-                    if row_first_real_w:
-                        wf_value = row_first_real_w["withdrawal"]
-                        
-                if row_first and (df_value is None or df_value == 0) and current_d > 0:
-                    row_first_real_d = await conn.fetchrow(
-                        "SELECT net_deposit FROM snapshots WHERE alias=$1 AND net_deposit > 0 ORDER BY ts ASC LIMIT 1",
-                        alias
-                    )
-                    if row_first_real_d:
-                        df_value = row_first_real_d["net_deposit"]
-                
-                # Snapshot ก่อนต้นวัน
-                row_today = await conn.fetchrow(
-                    "SELECT balance, withdrawal, net_deposit FROM snapshots WHERE alias=$1 AND ts < $2 ORDER BY ts DESC LIMIT 1",
-                    alias, today_start
-                )
-                # Snapshot ก่อนต้นสัปดาห์
-                row_week = await conn.fetchrow(
-                    "SELECT balance, withdrawal, net_deposit FROM snapshots WHERE alias=$1 AND ts < $2 ORDER BY ts DESC LIMIT 1",
-                    alias, week_start
-                )
-                # fallback ไปใช้ first snapshot ถ้าไม่มีก่อนต้นวัน/อาทิตย์
-                if not row_today:
-                    row_today = row_first
-                if not row_week:
-                    row_week = row_first
-                
-                # สำหรับ today/week withdrawal baseline ก็ต้องแก้เช่นกัน
-                wt_value = row_today["withdrawal"] if row_today else None
-                ww_value = row_week["withdrawal"]  if row_week else None
-                dt_value = row_today["net_deposit"] if row_today else None
-                dw_value = row_week["net_deposit"]  if row_week else None
-                
-                # ถ้า baseline เป็น 0 (จากค่าเริ่มต้นก่อนเริ่มเก็บข้อมูล) ให้ใช้ค่าจริงแรกสุดแทน
-                if wt_value is not None and wt_value == 0 and current_w > 0 and wf_value:
-                    wt_value = wf_value
-                if ww_value is not None and ww_value == 0 and current_w > 0 and wf_value:
-                    ww_value = wf_value
-                
-                if dt_value is not None and dt_value == 0 and current_d > 0 and df_value:
-                    dt_value = df_value
-                if dw_value is not None and dw_value == 0 and current_d > 0 and df_value:
-                    dw_value = df_value
-                
-                new_cache[alias] = {
-                    "bf": row_first["balance"]    if row_first else None,
-                    "wf": wf_value,
-                    "df": df_value or 0.0,
-                    "bt": row_today["balance"]    if row_today else None,
-                    "wt": wt_value,
-                    "dt": dt_value or 0.0,
-                    "bw": row_week["balance"]     if row_week else None,
-                    "ww": ww_value,
-                    "dw": dw_value or 0.0,
-                }
-            # ลบ alias ที่ถูกลบออกจากระบบแล้ว
-            for gone in [a for a in new_cache.keys() if a not in db.latest_cache]:
-                new_cache.pop(gone, None)
-            cached_historical = new_cache
-            last_bals_update = now
-            
     result = {}
     for alias, data in db.latest_cache.items():
-        if not _allowed(alias):
-            continue
-        hist = cached_historical.get(alias, {})
-        
-        current_bal        = data.get("balance", 0.0)
-        current_withdrawal = data.get("withdrawal", 0.0)
-        current_deposit    = data.get("net_deposit", 0.0)
-        
-        # Baseline = snapshot แรกสุด
-        bf = hist.get("bf")
-        wf = hist.get("wf")
-        df = hist.get("df", 0.0)
-        if bf is None:
-            result[alias] = {"realized_today": None, "realized_week": None, "realized_all": None}
-            continue
-        wf = wf or 0.0
-        
-        # Today/Week baselines (fallback = first snapshot)
-        bt = hist.get("bt") if hist.get("bt") is not None else bf
-        wt = hist.get("wt") if hist.get("wt") is not None else wf
-        dt = hist.get("dt", 0.0)
-        bw = hist.get("bw") if hist.get("bw") is not None else bf
-        ww = hist.get("ww") if hist.get("ww") is not None else wf
-        dw = hist.get("dw", 0.0)
-        
-        # สูตร: (balance + withdrawal - net_deposit) - (prev_balance + prev_withdrawal - prev_deposit)
-        # ตัดยอดฝากเงิน (deposit) ออกจากกำไร เพื่อให้ได้กำไรที่แท้จริง
-        result[alias] = {
-            "realized_today":  (current_bal + current_withdrawal - current_deposit) - (bt + wt - dt),
-            "realized_week":   (current_bal + current_withdrawal - current_deposit) - (bw + ww - dw),
-            "realized_all":    (current_bal + current_withdrawal - current_deposit) - (bf + wf - df),
-            "net_withdrawal":  current_withdrawal - wf,    # ถอนหลังจากเริ่มบันทึกเท่านั้น
-            "net_deposit_since": current_deposit - df,     # ฝากหลังจากเริ่มบันทึกเท่านั้น
-            "baseline_withdrawal": wf,  # ยอดถอนสะสม ณ snapshot แรก (ก่อนเริ่มบันทึก)
+        if m:
+            t = data.get("account_type") or types.get(alias, "unknown")
+            if t != m:
+                continue
+        result[alias] = _realized_cache.get(alias) or {
+            "realized_today": None, "realized_week": None, "realized_all": None
         }
     return result
 
@@ -207,7 +198,12 @@ async def get_stats_realized(mode: str = Query(None, description="real | demo | 
 async def get_latest_one(alias: str):
     """ข้อมูลล่าสุดของ account เดียว"""
     if alias in db.latest_cache:
-        return db.latest_cache[alias]
+        entry = dict(db.latest_cache[alias])
+        rc = _realized_cache.get(alias) or {}
+        for k in ("realized_today", "realized_week", "realized_all",
+                  "net_withdrawal", "net_deposit_since", "baseline_withdrawal"):
+            entry[k] = rc.get(k)
+        return entry
     async with db.pool.acquire() as conn:
         row = await conn.fetchrow(
             "SELECT * FROM snapshots WHERE alias=$1 ORDER BY ts DESC LIMIT 1",
@@ -276,4 +272,5 @@ async def delete_account(alias: str):
             await conn.execute("DELETE FROM accounts WHERE alias=$1", alias)
     if alias in db.latest_cache:
         del db.latest_cache[alias]
+    invalidate_realized(alias)
     return {"status": "deleted", "alias": alias}

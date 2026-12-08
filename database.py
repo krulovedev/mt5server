@@ -32,8 +32,8 @@ latest_cache: Dict[str, Dict] = {}
 alert_state: Dict[str, Dict] = {}
 
 async def init_db(conn: asyncpg.Connection):
-    """สร้างตารางถ้ายังไม่มี (PostgreSQL)"""
-    # ตาราง accounts config
+    """สร้างตาราง/คอลัมน์ที่ยังไม่มี — รวมเป็นชุดคำสั่งเพื่อลด round trip (startup เร็ว)"""
+    # 1) สร้างตารางทั้งหมดในครั้งเดียว
     await conn.execute("""
         CREATE TABLE IF NOT EXISTS accounts (
             alias           TEXT PRIMARY KEY,
@@ -48,11 +48,7 @@ async def init_db(conn: asyncpg.Connection):
             active          INTEGER DEFAULT 1,
             account_type    TEXT DEFAULT 'unknown',
             created_at      TIMESTAMPTZ DEFAULT NOW()
-        )
-    """)
-
-    # ตาราง snapshots
-    await conn.execute("""
+        );
         CREATE TABLE IF NOT EXISTS snapshots (
             id              BIGSERIAL PRIMARY KEY,
             alias           TEXT NOT NULL,
@@ -98,10 +94,22 @@ async def init_db(conn: asyncpg.Connection):
             account_type    TEXT DEFAULT 'unknown',
             ts              TEXT NOT NULL,
             received_at     TIMESTAMPTZ DEFAULT NOW()
-        )
+        );
+        CREATE TABLE IF NOT EXISTS alert_settings (
+            id              SERIAL PRIMARY KEY,
+            global_enabled  BOOLEAN DEFAULT TRUE,
+            bot_token       TEXT DEFAULT '',
+            chat_id         TEXT DEFAULT '',
+            updated_at      TIMESTAMPTZ DEFAULT NOW()
+        );
+        CREATE TABLE IF NOT EXISTS account_alert_settings (
+            alias       TEXT PRIMARY KEY,
+            enabled     BOOLEAN DEFAULT TRUE,
+            updated_at  TIMESTAMPTZ DEFAULT NOW()
+        );
     """)
 
-    # Migrations
+    # 2) migrations — เช็กคอลัมน์ทั้งหมดครั้งเดียว แล้ว ALTER เฉพาะที่ขาด
     migrations = [
         ("snapshots", "buy_orders",  "INTEGER DEFAULT 0"),
         ("snapshots", "sell_orders", "INTEGER DEFAULT 0"),
@@ -123,33 +131,39 @@ async def init_db(conn: asyncpg.Connection):
         ("account_type", "TEXT DEFAULT 'unknown'"),
     ]:
         migrations.append(("snapshots", col, col_def))
-
-    # accounts.account_type (แยกบัญชีจริง/ทดลอง)
     migrations.append(("accounts", "account_type", "TEXT DEFAULT 'unknown'"))
+
+    existing = await conn.fetch("""
+        SELECT table_name, column_name FROM information_schema.columns
+        WHERE table_name IN ('snapshots','accounts')
+    """)
+    have = {(r["table_name"], r["column_name"]) for r in existing}
     for table, col, col_def in migrations:
-        exists = await conn.fetchval(
-            "SELECT COUNT(*) FROM information_schema.columns WHERE table_name=$1 AND column_name=$2",
-            table, col
-        )
-        if not exists:
-            try:
-                await conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} {col_def}")
-            except Exception:
-                pass
+        if (table, col) in have:
+            continue
+        try:
+            await conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} {col_def}")
+        except Exception:
+            pass
 
-    # Normalize existing ts data format (migration to fix charting bug)
-    try:
-        await conn.execute("UPDATE snapshots SET ts = REPLACE(REPLACE(ts, '.', '-'), ' ', 'T') WHERE ts LIKE '% %' OR ts LIKE '%.%'")
-    except Exception as e:
-        print("Migration error on ts:", e)
+    # 3) normalize ts (เฉพาะเมื่อมีข้อมูลผิดรูปแบบ — เช็คถูก ๆ ก่อน)
+    bad_ts = await conn.fetchval(
+        "SELECT 1 FROM snapshots WHERE ts LIKE '% %' OR ts LIKE '%.%' LIMIT 1"
+    )
+    if bad_ts:
+        try:
+            await conn.execute("UPDATE snapshots SET ts = REPLACE(REPLACE(ts, '.', '-'), ' ', 'T') WHERE ts LIKE '% %' OR ts LIKE '%.%'")
+        except Exception as e:
+            print("Migration error on ts:", e)
 
-    # Index
-    await conn.execute("CREATE INDEX IF NOT EXISTS idx_snap_alias_ts ON snapshots(alias, ts DESC)")
-    await conn.execute("CREATE INDEX IF NOT EXISTS idx_snap_ts ON snapshots(ts DESC)")
-    await conn.execute("CREATE INDEX IF NOT EXISTS idx_snap_acct_num ON snapshots(account_number, ts DESC)")
-    
-    # Unique constraint: prevent same account_number with different aliases
-    # (Migration-safe: add unique index on accounts.account_number if not exists)
+    # 4) index — สร้างทั้งหมดในครั้งเดียว
+    await conn.execute("""
+        CREATE INDEX IF NOT EXISTS idx_snap_alias_ts ON snapshots(alias, ts DESC);
+        CREATE INDEX IF NOT EXISTS idx_snap_ts ON snapshots(ts DESC);
+        CREATE INDEX IF NOT EXISTS idx_snap_acct_num ON snapshots(account_number, ts DESC);
+    """)
+
+    # 5) unique index กัน account_number ซ้ำ (ถ้าสร้างไม่ได้ให้ข้าม)
     try:
         await conn.execute("""
             CREATE UNIQUE INDEX IF NOT EXISTS idx_accounts_acct_num
@@ -159,16 +173,7 @@ async def init_db(conn: asyncpg.Connection):
     except Exception as e:
         print("[DB] Note: account_number unique index:", e)
 
-    # ตาราง global alert settings
-    await conn.execute("""
-        CREATE TABLE IF NOT EXISTS alert_settings (
-            id              SERIAL PRIMARY KEY,
-            global_enabled  BOOLEAN DEFAULT TRUE,
-            bot_token       TEXT DEFAULT '',
-            chat_id         TEXT DEFAULT '',
-            updated_at      TIMESTAMPTZ DEFAULT NOW()
-        )
-    """)
+    # 6) seed alert settings
     exists = await conn.fetchval("SELECT COUNT(*) FROM alert_settings")
     if not exists:
         await conn.execute(
@@ -176,21 +181,13 @@ async def init_db(conn: asyncpg.Connection):
             TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID
         )
 
-    # ตาราง per-account alert settings
-    await conn.execute("""
-        CREATE TABLE IF NOT EXISTS account_alert_settings (
-            alias       TEXT PRIMARY KEY,
-            enabled     BOOLEAN DEFAULT TRUE,
-            updated_at  TIMESTAMPTZ DEFAULT NOW()
-        )
-    """)
-
     print("[DB] ฐานข้อมูล PostgreSQL พร้อมใช้งาน")
 
 async def get_db_pool():
     global pool
     import ssl
-    kwargs = {"init": init_db, "min_size": 1, "max_size": 10}
+    # ไม่ผูก init=init_db กับทุก connection (เดิม migration รันซ้ำทุกครั้งที่เปิด connection ใหม่)
+    kwargs = {"min_size": 1, "max_size": 10}
     if "supabase.co" in DATABASE_URL or "supabase.com" in DATABASE_URL:
         kwargs["statement_cache_size"] = 0
         ssl_ctx = ssl.create_default_context()
@@ -199,6 +196,10 @@ async def get_db_pool():
         kwargs["ssl"] = ssl_ctx
         print("[DB] ตรวจพบ Supabase URL → เปิด SSL + statement_cache_size=0")
     pool = await asyncpg.create_pool(DATABASE_URL, **kwargs)
+
+    # migration/schema ทำครั้งเดียวตอน startup
+    async with pool.acquire() as conn:
+        await init_db(conn)
     return pool
 
 # ---- คอลัมน์สถิติชุดใหม่ (ต้องตรงกับ routers/data.py: EXT_COLS) ----

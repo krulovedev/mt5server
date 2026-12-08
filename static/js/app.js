@@ -244,12 +244,39 @@ const API = '';
       if(window.onTabLoaded) window.onTabLoaded(name);
     }
 
+    // ===== snapshot ล่าสุดของ overview (แสดงทันทีโดยไม่ต้องรอ network) =====
+    const OVERVIEW_SNAP_KEY = 'overviewSnapshot_v1';
+
+    function readOverviewSnapshot(){
+      try {
+        const raw = localStorage.getItem(OVERVIEW_SNAP_KEY);
+        if(!raw) return [];
+        const obj = JSON.parse(raw);
+        if(!obj || obj.mode !== acctMode || !Array.isArray(obj.accounts)) return [];
+        return obj.accounts;
+      } catch(e){ return []; }
+    }
+
+    function saveOverviewSnapshot(accounts){
+      try {
+        localStorage.setItem(OVERVIEW_SNAP_KEY, JSON.stringify({ mode: acctMode, ts: Date.now(), accounts: accounts }));
+      } catch(e){}
+    }
+
     async function loadOverview() {
       const grid=$('accounts-grid');
       if(!grid) return; // Not on overview tab
       const showHidden = $('chk-show-hidden')&&$('chk-show-hidden').checked;
-      
-      // 1. Fetch only /api/latest (now extremely fast) to render cards instantly
+
+      // 0) วาดค่าล่าสุดที่เคยเห็นทันที (ก่อนรอเน็ต)
+      const snap = readOverviewSnapshot();
+      const snapList = showHidden ? snap : snap.filter(a=>a.active!==0);
+      if(snapList.length) paint(snapList);
+
+      // 1) ยิง /api/latest + /api/realized-profits พร้อมกัน
+      const realizedPromise = fetch(API+'/api/realized-profits'+apiQs())
+        .then(r=>r.json()).catch(()=>null);
+
       let allAccounts=[];
       try {
         const res=await fetch(API+'/api/latest'+apiQs());
@@ -258,7 +285,11 @@ const API = '';
       
       const accounts = showHidden?allAccounts:allAccounts.filter(a=>a.active!==0);
 
-      // Render account cards immediately
+      paint(accounts);
+      if(allAccounts.length) saveOverviewSnapshot(allAccounts);
+
+      // วาดการ์ด — เป็น function declaration จึงถูก hoist เรียกใช้ก่อนบรรทัดนี้ได้
+      function paint(accounts){
       if(!accounts.length){
         const modeTxt = acctMode==='real' ? 'บัญชีจริง (Real)' : acctMode==='demo' ? 'บัญชีทดลอง (Demo)' : 'บัญชี';
         grid.innerHTML=`<div class="empty"><h2>ยังไม่มี${modeTxt}</h2><p>รอข้อมูลจาก MT5 EA...<br>หรือสลับโหมดมุมขวาบนเพื่อดูบัญชีประเภทอื่น</p></div>`;
@@ -345,9 +376,11 @@ const API = '';
           grid.appendChild(card);
         });
       }
+      }
 
-      // 1.5. Fetch /api/realized-profits asynchronously and update realized profits
-      fetch(API+'/api/realized-profits'+apiQs()).then(r=>r.json()).then(stats=>{
+      // 1.5. อัปเดตค่า realized จากผลลัพธ์ที่ยิงไว้ตั้งแต่ต้น (ไม่บล็อกการแสดงผล)
+      realizedPromise.then(stats=>{
+        if(!stats) return;
         for(let alias in stats){
           const s = stats[alias];
           // เก็บ net_withdrawal + baseline_withdrawal ลง cache เพื่อให้ chart/table ใช้ได้
@@ -370,6 +403,8 @@ const API = '';
           if(s.net_withdrawal != null) update('nw', s.net_withdrawal, false);
           if(s.net_deposit_since != null) update('nd', s.net_deposit_since, false, 'var(--accent)');
         }
+        // อัปเดต snapshot ล่าสุด (ให้ครั้งถัดไปแสดงค่าพร้อม lots/realized ทันที)
+        try { saveOverviewSnapshot(Object.values(latestAccountsCache)); } catch(e){}
       }).catch(e=>console.error('Failed to load realized stats',e));
 
       // 2. Fetch /api/alltime asynchronously and update the banner later

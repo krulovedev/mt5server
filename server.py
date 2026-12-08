@@ -5,6 +5,7 @@ from fastapi.responses import FileResponse, JSONResponse
 import asyncio
 from datetime import datetime
 import os
+import time
 
 import database as db
 from routers import data, accounts, history, alerts
@@ -122,11 +123,25 @@ async def alert_monitor_loop():
 # ===========================
 # LIFESPAN (Startup / Shutdown)
 # ===========================
+async def realized_refresh_loop():
+    """คำนวณ realized profit ล่วงหน้าต่อเนื่อง เพื่อให้ /api/latest ตอบพร้อมค่าได้ทันที"""
+    while True:
+        await asyncio.sleep(10)
+        try:
+            await accounts.refresh_realized()
+        except Exception as e:
+            print(f"[Realized Loop Error] {e}")
+
+
 @app.on_event("startup")
 async def startup():
     await db.get_db_pool()
     await db.warm_latest_cache()
+    t0 = time.time()
+    await accounts.refresh_realized(force=True)
+    print(f"[Realized] prewarmed {len(accounts._realized_cache)} accounts in {time.time()-t0:.2f}s")
     asyncio.create_task(alert_monitor_loop())
+    asyncio.create_task(realized_refresh_loop())
     print("[System] API Server กำลังทำงาน...")
 
 @app.on_event("shutdown")
