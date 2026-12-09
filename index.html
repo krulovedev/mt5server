@@ -9,8 +9,9 @@
 </head>
 <body>
   <header>
-    <div class="logo" onclick="window.location.reload()" style="cursor: pointer;" title="Reload Page">MT5 MONITOR v1.9</div>
+    <div class="logo" onclick="window.location.reload()" style="cursor: pointer;" title="Reload Page">MT5 MONITOR v2.0</div>
     <div class="header-right">
+      <div id="data-freshness" class="fresh-badge loading" title="กำลังโหลดข้อมูล">⏳</div>
       <div class="mode-switch" id="mode-switch">
         <button class="mode-btn" data-mode="real" onclick="setAcctMode('real')">🟢 จริง</button>
         <button class="mode-btn" data-mode="demo" onclick="setAcctMode('demo')">🟡 ทดลอง</button>
@@ -38,11 +39,11 @@
 
   <div id="toast" class="toast"></div>
 
-  <script src="/static/js/app.js?v=1.9"></script>
+  <script src="/static/js/app.js?v=2.0"></script>
   <script>
     // SPA Loader Logic
     async function loadTabHTML(tabId) {
-        const res = await fetch('/tabs/' + tabId + '.html?v=1.9');
+        const res = await fetch('/tabs/' + tabId + '.html?v=2.0');
         return await res.text();
     }
     

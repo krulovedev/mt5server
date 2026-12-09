@@ -250,11 +250,11 @@ const API = '';
     function readOverviewSnapshot(){
       try {
         const raw = localStorage.getItem(OVERVIEW_SNAP_KEY);
-        if(!raw) return [];
+        if(!raw) return { accounts: [], ts: 0 };
         const obj = JSON.parse(raw);
-        if(!obj || obj.mode !== acctMode || !Array.isArray(obj.accounts)) return [];
-        return obj.accounts;
-      } catch(e){ return []; }
+        if(!obj || obj.mode !== acctMode || !Array.isArray(obj.accounts)) return { accounts: [], ts: 0 };
+        return { accounts: obj.accounts, ts: obj.ts || 0 };
+      } catch(e){ return { accounts: [], ts: 0 }; }
     }
 
     function saveOverviewSnapshot(accounts){
@@ -263,15 +263,49 @@ const API = '';
       } catch(e){}
     }
 
+    // ป้ายบอกสถานะข้อมูล: สด (จาก server) / cache (ข้อมูลเก่า) / กำลังโหลด
+    function setFreshness(state, atMs){
+      const el = $('data-freshness');
+      if(!el) return;
+      const d = atMs ? new Date(atMs) : new Date();
+      let hhmmss = '';
+      try {
+        hhmmss = new Intl.DateTimeFormat('en-GB', {
+          timeZone:'Asia/Bangkok', hour:'2-digit', minute:'2-digit', second:'2-digit', hour12:false
+        }).format(d);
+      } catch(e) { hhmmss = ''; }
+
+      el.classList.remove('live','cache','loading');
+      if(state === 'live'){
+        el.classList.add('live');
+        el.textContent = '✓ สด ' + hhmmss;
+        el.title = 'อัปเดตล่าสุดจาก server แล้ว (' + hhmmss + ')';
+      } else if(state === 'cache'){
+        el.classList.add('cache');
+        el.textContent = '⧗ cache ' + hhmmss;
+        el.title = 'กำลังแสดงข้อมูลจาก cache (' + hhmmss + ') ระหว่างรอข้อมูลใหม่จาก server';
+      } else {
+        el.classList.add('loading');
+        el.textContent = '⏳ กำลังอัปเดต';
+        el.title = 'กำลังโหลดข้อมูลใหม่จาก server';
+      }
+    }
+
     async function loadOverview() {
       const grid=$('accounts-grid');
       if(!grid) return; // Not on overview tab
       const showHidden = $('chk-show-hidden')&&$('chk-show-hidden').checked;
 
       // 0) วาดค่าล่าสุดที่เคยเห็นทันที (ก่อนรอเน็ต)
-      const snap = readOverviewSnapshot();
+      const snapObj = readOverviewSnapshot();
+      const snap = snapObj.accounts;
       const snapList = showHidden ? snap : snap.filter(a=>a.active!==0);
-      if(snapList.length) paint(snapList);
+      if(snapList.length){
+        setFreshness('cache', snapObj.ts);
+        paint(snapList, true);
+      } else {
+        setFreshness('loading');
+      }
 
       // 1) ยิง /api/latest + /api/realized-profits พร้อมกัน
       const realizedPromise = fetch(API+'/api/realized-profits'+apiQs())
@@ -285,11 +319,12 @@ const API = '';
       
       const accounts = showHidden?allAccounts:allAccounts.filter(a=>a.active!==0);
 
-      paint(accounts);
+      paint(accounts, false);
+      setFreshness('live');
       if(allAccounts.length) saveOverviewSnapshot(allAccounts);
 
       // วาดการ์ด — เป็น function declaration จึงถูก hoist เรียกใช้ก่อนบรรทัดนี้ได้
-      function paint(accounts){
+      function paint(accounts, fromCache){
       if(!accounts.length){
         const modeTxt = acctMode==='real' ? 'บัญชีจริง (Real)' : acctMode==='demo' ? 'บัญชีทดลอง (Demo)' : 'บัญชี';
         grid.innerHTML=`<div class="empty"><h2>ยังไม่มี${modeTxt}</h2><p>รอข้อมูลจาก MT5 EA...<br>หรือสลับโหมดมุมขวาบนเพื่อดูบัญชีประเภทอื่น</p></div>`;
@@ -310,7 +345,7 @@ const API = '';
                           : accType==='contest' ? '<span class="acc-badge contest">CONTEST</span>'
                           : '<span class="acc-badge unknown" title="ยังไม่ทราบประเภท">?</span>';
           const card=document.createElement('div');
-          card.className='account-card'+(selectedAlias===acc.alias?' selected':'');
+          card.className='account-card'+(selectedAlias===acc.alias?' selected':'')+(fromCache?' from-cache':'');
           card.onclick=()=>selectAccount(acc.alias,card);
 
           // lots ในวงเล็บต่อท้ายกำไร (ใช้ vol_* จาก EA; ถ้าไม่มีข้อมูลก็ไม่แสดง)
@@ -340,7 +375,10 @@ const API = '';
             <div class="account-name">${typeBadge} ${acc.display_name||acc.alias}</div>
             <div class="account-num">${acc.alias} · #${acc.account_number} · ${acc.broker||'—'} · 1:${acc.leverage}</div>
           </div>
-          <div class="status-dot ${status}"></div>
+          <div style="display:flex;align-items:center;gap:6px">
+            ${fromCache?'<span class="stale-chip" title="ข้อมูลจาก cache — ยังไม่ได้รับการอัปเดตจาก server">cache</span>':''}
+            <div class="status-dot ${status}"></div>
+          </div>
         </div>
         <div class="metrics-grid">
           <div class="metric"><div class="metric-label">Balance</div><div class="metric-value">${fmt(acc.balance)} <span style="font-size:10px;color:var(--muted)">${acc.currency||'USD'}</span></div></div>

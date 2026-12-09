@@ -648,3 +648,32 @@ input[type="color"]::-webkit-color-swatch { border: 0; border-radius: 4px; }
   white-space: nowrap;
 }
 .metric-val { font-weight: inherit; }
+/* ===== ป้ายบอกว่าเป็นข้อมูลสด หรือจาก cache ===== */
+.fresh-badge {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 3px 9px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: rgba(0, 0, 0, .25);
+  color: var(--muted);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  transition: color .2s, border-color .2s, background .2s;
+}
+.fresh-badge.live  { color: var(--green);  border-color: rgba(0, 230, 118, .45); background: rgba(0, 230, 118, .12); }
+.fresh-badge.cache { color: #ffd600;       border-color: rgba(255, 214, 0, .45); background: rgba(255, 214, 0, .12); }
+.fresh-badge.loading { color: var(--muted); }
+
+.stale-chip {
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: .4px;
+  text-transform: uppercase;
+  color: #ffd600;
+  border: 1px solid rgba(255, 214, 0, .45);
+  background: rgba(255, 214, 0, .12);
+  border-radius: 4px;
+  padding: 1px 5px;
+}
+.account-card.from-cache { opacity: .9; }
