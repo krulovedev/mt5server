@@ -52,6 +52,7 @@ async def get_latest(mode: str = Query(None, description="real | demo | contest 
         entry["net_deposit_since"] = rc.get("net_deposit_since")
         entry["baseline_withdrawal"] = rc.get("baseline_withdrawal")
         entry["broker_offset"] = offsets.get(alias, 0)   # วินาที (broker_time - UTC)
+        entry["broker_time"] = (datetime.utcnow() + timedelta(seconds=offsets.get(alias, 0))).strftime('%Y-%m-%dT%H:%M:%S')
         result.append(entry)
     return result
 
@@ -203,6 +204,10 @@ async def get_latest_one(alias: str):
         for k in ("realized_today", "realized_week", "realized_all",
                   "net_withdrawal", "net_deposit_since", "baseline_withdrawal"):
             entry[k] = rc.get(k)
+        offsets = await db.get_broker_offsets()
+        off = offsets.get(alias, 0)
+        entry["broker_offset"] = off
+        entry["broker_time"] = (datetime.utcnow() + timedelta(seconds=off)).strftime('%Y-%m-%dT%H:%M:%S')
         return entry
     async with db.pool.acquire() as conn:
         row = await conn.fetchrow(

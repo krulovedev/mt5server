@@ -131,14 +131,42 @@ const API = '';
     }
 
     // วันเวลาแบบย่อ เช่น 25/11/26 09:30
-    function fmtShort(s) {
-      const d = parseToBangkok(s);
+    function fmtShort(s) {      const d = parseToBangkok(s);
       if(!d || isNaN(d.getTime())) return '';
       return new Intl.DateTimeFormat('en-GB', {
         timeZone:'Asia/Bangkok',
         day:'2-digit', month:'2-digit', year:'2-digit',
         hour:'2-digit', minute:'2-digit', hour12:false
       }).format(d).replace(',', '');
+    }
+
+    // ===== เวลา server (broker) ของแต่ละบัญชี =====
+    function fmtBrokerClock(offsetSec, ms){
+      const t = (ms || Date.now()) + (offsetSec || 0) * 1000;
+      try {
+        return new Intl.DateTimeFormat('en-GB', {
+          timeZone:'UTC', hour:'2-digit', minute:'2-digit', second:'2-digit', hour12:false
+        }).format(new Date(t));
+      } catch(e){ return '--:--:--'; }
+    }
+
+    function brokerOffsetLabel(offsetSec){
+      const h = (offsetSec || 0) / 3600;
+      const sign = h >= 0 ? '+' : '-';
+      const abs = Math.abs(h);
+      const hh = Math.floor(abs);
+      const mm = Math.round((abs - hh) * 60);
+      return 'GMT' + sign + hh + (mm ? ':' + String(mm).padStart(2,'0') : '');
+    }
+
+    // อัปเดตนาฬิกา server ของทุกการ์ด (เรียกทุก 1 วินาที)
+    function tickServerClocks(){
+      const nodes = document.querySelectorAll('.srv-clock');
+      if(!nodes.length) return;
+      nodes.forEach(function(el){
+        const off = parseInt(el.getAttribute('data-offset') || '0', 10) || 0;
+        el.textContent = fmtBrokerClock(off);
+      });
     }
 
     // snapshot.ts เป็นเวลา broker ของแต่ละบัญชี แต่ช่วงเวลาที่ผู้ใช้เลือกเป็น Bangkok
@@ -198,9 +226,11 @@ const API = '';
 
     // Clock
     setInterval(()=>{
-      $('clock').textContent = new Intl.DateTimeFormat('sv-SE',{
+      const el = $('clock');
+      if(el) el.textContent = new Intl.DateTimeFormat('sv-SE',{
         timeZone:'Asia/Bangkok',hour:'2-digit',minute:'2-digit',second:'2-digit'
       }).format(new Date())+' (UTC+7)';
+      tickServerClocks();
     },1000);
 
     // Auto refresh
@@ -376,6 +406,7 @@ const API = '';
             <div class="account-num">${acc.alias} · #${acc.account_number} · ${acc.broker||'—'} · 1:${acc.leverage}</div>
           </div>
           <div style="display:flex;align-items:center;gap:6px">
+            <span class="srv-clock" data-offset="${acc.broker_offset||0}" title="เวลา server ของบัญชีนี้ (${brokerOffsetLabel(acc.broker_offset||0)})">${fmtBrokerClock(acc.broker_offset||0)}</span>
             ${fromCache?'<span class="stale-chip" title="ข้อมูลจาก cache — ยังไม่ได้รับการอัปเดตจาก server">cache</span>':''}
             <div class="status-dot ${status}"></div>
           </div>
@@ -536,6 +567,7 @@ const API = '';
         sb('DD Week (floating)',la.dd_week==null?'—':fmt(la.dd_week),'var(--red)')+
         sb('DD Total (floating)',la.dd_total==null?'—':fmt(la.dd_total),'var(--red)')+
         sb('Stats Since',la.stats_start?fmtDate(la.stats_start):'All-Time','var(--muted)')+
+        sb('เวลา Server',`<span class="srv-clock" data-offset="${la.broker_offset||0}" style="font-size:13px">${fmtBrokerClock(la.broker_offset||0)}</span> <span style="font-size:11px;color:var(--muted)">${brokerOffsetLabel(la.broker_offset||0)}</span>`)+
         sb('Total Withdrawal',fmt(latestAccountsCache[selectedAlias]?.net_withdrawal??latestAccountsCache[selectedAlias]?.withdrawal??0),'var(--yellow)')+
         sb('Total Deposit',fmt(latestAccountsCache[selectedAlias]?.net_deposit_since??latestAccountsCache[selectedAlias]?.net_deposit??0),'var(--accent)')+
         sbAt('All-Time Max DD',fmt(at.max_drawdown_pct)+'%','var(--red)')+
