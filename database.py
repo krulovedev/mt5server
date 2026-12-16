@@ -187,7 +187,8 @@ async def get_db_pool():
     global pool
     import ssl
     # ไม่ผูก init=init_db กับทุก connection (เดิม migration รันซ้ำทุกครั้งที่เปิด connection ใหม่)
-    kwargs = {"min_size": 1, "max_size": 10}
+    # max_size 5 — Supabase session pooler (free) จำกัด clients รวม 15 ต่อโปรเจกต์
+    kwargs = {"min_size": 1, "max_size": 5}
     if "supabase.co" in DATABASE_URL or "supabase.com" in DATABASE_URL:
         kwargs["statement_cache_size"] = 0
         ssl_ctx = ssl.create_default_context()
@@ -263,9 +264,13 @@ async def get_account_types(force: bool = False) -> Dict[str, str]:
     if not force and _type_cache["map"] and (now - _type_cache["ts"] < 60):
         return _type_cache["map"]
     if pool is None:
-        return {}
-    async with pool.acquire() as conn:
-        rows = await conn.fetch("SELECT alias, account_type FROM accounts")
+        return _type_cache["map"]
+    try:
+        async with pool.acquire() as conn:
+            rows = await conn.fetch("SELECT alias, account_type FROM accounts")
+    except Exception as e:
+        print("[DB] get_account_types failed, ใช้ค่า cache เดิม:", e)
+        return _type_cache["map"]
     m = {r["alias"]: (r["account_type"] or "unknown") for r in rows}
     _type_cache["ts"]  = now
     _type_cache["map"] = m
@@ -286,13 +291,17 @@ async def get_broker_offsets(force: bool = False) -> Dict[str, int]:
     if not force and _broker_cache["map"] and (now - _broker_cache["ts"] < 300):
         return _broker_cache["map"]
     if pool is None:
-        return {}
-    async with pool.acquire() as conn:
-        rows = await conn.fetch("""
-            SELECT DISTINCT ON (alias) alias, ts, extract(epoch FROM received_at) AS recv_epoch
-            FROM snapshots
-            ORDER BY alias, ts DESC
-        """)
+        return _broker_cache["map"]
+    try:
+        async with pool.acquire() as conn:
+            rows = await conn.fetch("""
+                SELECT DISTINCT ON (alias) alias, ts, extract(epoch FROM received_at) AS recv_epoch
+                FROM snapshots
+                ORDER BY alias, ts DESC
+            """)
+    except Exception as e:
+        print("[DB] get_broker_offsets failed, ใช้ค่า cache เดิม:", e)
+        return _broker_cache["map"]
     m = {}
     for r in rows:
         try:

@@ -72,8 +72,6 @@ SELECT
   (SELECT balance     FROM snapshots WHERE alias=$1 ORDER BY ts ASC  LIMIT 1) AS bf,
   (SELECT withdrawal  FROM snapshots WHERE alias=$1 ORDER BY ts ASC  LIMIT 1) AS wf0,
   (SELECT net_deposit FROM snapshots WHERE alias=$1 ORDER BY ts ASC  LIMIT 1) AS df0,
-  (SELECT withdrawal  FROM snapshots WHERE alias=$1 AND withdrawal  > 0 ORDER BY ts ASC LIMIT 1) AS wf_first,
-  (SELECT net_deposit FROM snapshots WHERE alias=$1 AND net_deposit > 0 ORDER BY ts ASC LIMIT 1) AS df_first,
   (SELECT balance     FROM snapshots WHERE alias=$1 AND ts < $2 ORDER BY ts DESC LIMIT 1) AS bt,
   (SELECT withdrawal  FROM snapshots WHERE alias=$1 AND ts < $2 ORDER BY ts DESC LIMIT 1) AS wt0,
   (SELECT net_deposit FROM snapshots WHERE alias=$1 AND ts < $2 ORDER BY ts DESC LIMIT 1) AS dt0,
@@ -95,24 +93,20 @@ def _calc_realized(row, cur_bal, cur_w, cur_d):
     bf = row["bf"]
     if bf is None:
         return None
-    wf = row["wf0"]
+    # ใช้ค่า withdrawal/net_deposit ที่ EA ส่งมาตรง ๆ (เป็นยอดสะสมตั้งแต่เปิดบัญชี)
+    # ไม่ใช้ heuristic "0 → ยอดแรกที่ >0" อีกแล้ว เพราะถ้าบัญชีถอน/โอนเงินครั้งแรก
+    # หลัง baseline (เช่นถอน 1000 เมื่อวาน) heuristic จะเอายอดนั้นไปเป็นค่าตั้งต้นด้วย
+    # ทำให้ยอดถอนถูกนับเป็นการขาดทุน (กำไรหายไป 1000)
+    wf = row["wf0"] or 0.0
     df = row["df0"] or 0.0
-    if (wf is None or wf == 0) and cur_w > 0 and row["wf_first"] is not None:
-        wf = row["wf_first"]
-    if df == 0 and cur_d > 0 and row["df_first"] is not None:
-        df = row["df_first"]
-    wf = wf or 0.0
 
+    # ไม่มี snapshot ก่อนต้นวัน/สัปดาห์ (บัญชีเริ่มวันนี้/สัปดาห์นี้) → ใช้ snapshot แรกเป็น baseline
     bt = row["bt"] if row["bt"] is not None else bf
     wt = row["wt0"] if row["wt0"] is not None else wf
-    dt = row["dt0"] or 0.0
+    dt = row["dt0"] if row["dt0"] is not None else df
     bw = row["bw"] if row["bw"] is not None else bf
     ww = row["ww0"] if row["ww0"] is not None else wf
-    dw = row["dw0"] or 0.0
-    if wt == 0 and cur_w > 0 and wf: wt = wf
-    if ww == 0 and cur_w > 0 and wf: ww = wf
-    if dt == 0 and cur_d > 0 and df: dt = df
-    if dw == 0 and cur_d > 0 and df: dw = df
+    dw = row["dw0"] if row["dw0"] is not None else df
 
     net = cur_bal + cur_w - cur_d
     return {
@@ -137,7 +131,7 @@ async def refresh_realized(force: bool = False):
         todo.append(alias)
 
     if todo and db.pool is not None:
-        sem = asyncio.Semaphore(6)
+        sem = asyncio.Semaphore(4)
 
         async def _one(alias):
             async with sem:
@@ -179,7 +173,10 @@ async def get_stats_realized(mode: str = Query(None, description="real | demo | 
     """กำไร realized — ตอบจากแคชทันที (background loop อัปเดตให้ทุก ~10 วิ)"""
     # คำนวณเฉพาะกรณีแคชยังไม่มี alias ใหม่ (เช่น EA เพิ่งส่งครั้งแรก)
     if db.latest_cache and any(a not in _realized_cache for a in db.latest_cache):
-        await refresh_realized()
+        try:
+            await refresh_realized()
+        except Exception as e:
+            print("[realized] refresh error:", e)
 
     m = _mode_filter(mode)
     types = await db.get_account_types() if m else {}
