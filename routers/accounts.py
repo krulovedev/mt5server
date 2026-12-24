@@ -1,6 +1,7 @@
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, HTTPException, Query, Request
 import database as db
 from models import AccountConfig, AccountRename
+from httpcache import cached_json
 
 router = APIRouter()
 
@@ -30,7 +31,7 @@ import time
 import asyncio
 
 @router.get("/api/latest")
-async def get_latest(mode: str = Query(None, description="real | demo | contest | all")):
+async def get_latest(request: Request, mode: str = Query(None, description="real | demo | contest | all")):
     """ข้อมูลล่าสุดของทุก account สำหรับ overview (Fast) — กรองตามประเภทบัญชีได้"""
     m = _mode_filter(mode)
     types = await db.get_account_types() if m else None
@@ -52,9 +53,10 @@ async def get_latest(mode: str = Query(None, description="real | demo | contest 
         entry["net_deposit_since"] = rc.get("net_deposit_since")
         entry["baseline_withdrawal"] = rc.get("baseline_withdrawal")
         entry["broker_offset"] = offsets.get(alias, 0)   # วินาที (broker_time - UTC)
-        entry["broker_time"] = (datetime.utcnow() + timedelta(seconds=offsets.get(alias, 0))).strftime('%Y-%m-%dT%H:%M:%S')
+        # ไม่ใส่ broker_time ในรายการนี้ (เปลี่ยนทุกวินาที จะทำให้ ETag เปลี่ยนตลอด → 304 ไม่ทำงาน)
+        # frontend คำนวณนาฬิกา server เองจาก broker_offset + Date.now()
         result.append(entry)
-    return result
+    return cached_json(request, result)
 
 # =====================================================================
 # REALIZED PROFIT (baseline ต่อ alias)
@@ -169,7 +171,7 @@ def invalidate_realized(alias: str = None):
         _realized_cache.pop(alias, None); _realized_ts.pop(alias, None)
 
 @router.get("/api/realized-profits")
-async def get_stats_realized(mode: str = Query(None, description="real | demo | contest | all")):
+async def get_stats_realized(request: Request, mode: str = Query(None, description="real | demo | contest | all")):
     """กำไร realized — ตอบจากแคชทันที (background loop อัปเดตให้ทุก ~10 วิ)"""
     # คำนวณเฉพาะกรณีแคชยังไม่มี alias ใหม่ (เช่น EA เพิ่งส่งครั้งแรก)
     if db.latest_cache and any(a not in _realized_cache for a in db.latest_cache):
@@ -190,7 +192,7 @@ async def get_stats_realized(mode: str = Query(None, description="real | demo | 
         result[alias] = _realized_cache.get(alias) or {
             "realized_today": None, "realized_week": None, "realized_all": None
         }
-    return result
+    return cached_json(request, result)
 
 @router.get("/api/latest/{alias}")
 async def get_latest_one(alias: str):

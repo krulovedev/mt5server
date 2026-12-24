@@ -1,5 +1,6 @@
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse, JSONResponse
 import asyncio
@@ -22,6 +23,9 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+# บีบอัด response (JSON/HTML/JS/CSS) เพื่อประหยัด bandwidth ของ Render
+app.add_middleware(GZipMiddleware, minimum_size=400, compresslevel=6)
 
 # Include Routers
 app.include_router(data.router)

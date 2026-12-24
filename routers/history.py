@@ -1,7 +1,8 @@
-from fastapi import APIRouter, Query
+from fastapi import APIRouter, Query, Request
 from datetime import datetime, timedelta
 from typing import Optional
 import database as db
+from httpcache import cached_json
 
 router = APIRouter()
 
@@ -23,6 +24,7 @@ ALLOWED_FIELDS = {
 @router.get("/api/history/{alias}")
 async def get_history(
     alias: str,
+    request: Request,
     start: Optional[str] = Query(None, description="เวลาเริ่ม (ISO format)"),
     end:   Optional[str] = Query(None, description="เวลาสิ้นสุด (ISO format)"),
     limit: int = Query(1440, ge=1, le=10000, description="จำนวน record"),
@@ -48,11 +50,12 @@ async def get_history(
             f"SELECT {cols} FROM snapshots WHERE alias=$1 AND ts BETWEEN $2 AND $3 ORDER BY ts ASC LIMIT $4",
             alias, start, end, limit
         )
-    return {"alias": alias, "count": len(rows), "data": [dict(r) for r in rows]}
+    return cached_json(request, {"alias": alias, "count": len(rows), "data": [dict(r) for r in rows]})
 
 @router.get("/api/history_all/{alias}")
 async def get_history_all(
     alias: str,
+    request: Request,
     limit: int = Query(2000, ge=1, le=10000),
     field: str = Query("balance,equity,drawdown_pct,profit,open_orders,total_lots,ts")
 ):
@@ -78,10 +81,10 @@ async def get_history_all(
             """,
             alias, step, limit
         )
-    return {"alias": alias, "count": len(rows), "total": total, "data": [dict(r) for r in rows]}
+    return cached_json(request, {"alias": alias, "count": len(rows), "total": total, "data": [dict(r) for r in rows]})
 
 @router.get("/api/stats/{alias}")
-async def get_stats(alias: str, days: int = Query(7, ge=1, le=90)):
+async def get_stats(request: Request, alias: str, days: int = Query(7, ge=1, le=90)):
     """สถิติสรุปของ account ในช่วง N วัน"""
     start = (datetime.now(db.TZ_BANGKOK) - timedelta(days=days)).strftime('%Y-%m-%dT%H:%M:%S')
     async with db.pool.acquire() as conn:
@@ -110,10 +113,10 @@ async def get_stats(alias: str, days: int = Query(7, ge=1, le=90)):
                 AVG(total_lots)     as avg_total_lots
             FROM snapshots WHERE alias=$1 AND ts >= $2
         """, alias, start)
-    return dict(row) if row else {}
+    return cached_json(request, dict(row) if row else {})
 
 @router.get("/api/alltime/{alias}")
-async def get_alltime_stats(alias: str):
+async def get_alltime_stats(alias: str, request: Request):
     """สถิติ all-time ของ account ตั้งแต่เริ่มเก็บข้อมูล"""
     async with db.pool.acquire() as conn:
         row = await conn.fetchrow("""
@@ -134,13 +137,13 @@ async def get_alltime_stats(alias: str):
                 MIN(equity)         as min_equity
             FROM snapshots WHERE alias=$1
         """, alias)
-    return dict(row) if row else {}
+    return cached_json(request, dict(row) if row else {})
 
 last_alltime_update = None
 cached_alltime_summary = []
 
 @router.get("/api/alltime")
-async def get_alltime_all(mode: str = Query(None, description="real | demo | contest | all")):
+async def get_alltime_all(request: Request, mode: str = Query(None, description="real | demo | contest | all")):
     """สถิติ all-time ของทุก account สำหรับแสดงบน overview (กรองตามประเภทบัญชีได้)"""
     global last_alltime_update, cached_alltime_summary
     now = datetime.now(db.TZ_BANGKOK)
@@ -186,10 +189,10 @@ async def get_alltime_all(mode: str = Query(None, description="real | demo | con
                  or types.get(r["alias"], "unknown")) == m)
         ]
 
-    return result
+    return cached_json(request, result)
 
 @router.get("/api/pnl/calendar/{alias}")
-async def get_pnl_calendar(alias: str, year: int = Query(..., ge=2000, le=2100)):
+async def get_pnl_calendar(request: Request, alias: str, year: int = Query(..., ge=2000, le=2100)):
     from datetime import date, timedelta
     
     async with db.pool.acquire() as conn:
@@ -199,7 +202,7 @@ async def get_pnl_calendar(alias: str, year: int = Query(..., ge=2000, le=2100))
             alias
         )
         if not row_first:
-            return {"alias": alias, "year": year, "days": []}
+            return cached_json(request, {"alias": alias, "year": year, "days": []})
             
         # 2. Last snapshot before the year
         row_prev = await conn.fetchrow(
@@ -334,12 +337,12 @@ async def get_pnl_calendar(alias: str, year: int = Query(..., ge=2000, le=2100))
             
         curr += timedelta(days=1)
         
-    return {
+    return cached_json(request, {
         "alias": alias,
         "year": year,
         "baseline_balance": round(init_bal, 2) if init_bal is not None else 0.0,
         "baseline_withdrawal": round(init_withdraw, 2),
         "baseline_deposit": round(init_deposit, 2),
         "days": days_data
-    }
+    })
 

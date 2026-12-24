@@ -240,6 +240,22 @@ render logs --resources srv-d99k3o28qa3s73d61fgg --tail
 
 ---
 
+## ประหยัด bandwidth (Render free = 5 GB/เดือน)
+
+Render Hobby workspace ใช้ traffic ขาออกฟรี 5 GB ถ้าเกินจะถูก **suspend ทั้ง workspace** — ระบบจึงลด bandwidth หลายชั้น:
+
+| มาตรการ | ผล |
+|---|---|
+| `GZipMiddleware` (minimum 400 bytes) | `/api/latest` 18.5 KB → **3.4 KB** (ลด 82%), ปฏิทิน 69.4 KB → **1.7 KB** (ลด 98%) |
+| `httpcache.cached_json` + ETag / `If-None-Match` | ถ้าข้อมูลไม่เปลี่ยนตอบ **304 ไม่มี body (0 bytes)** — frontend `fetchJSON()` ส่ง ETag กลับอัตโนมัติ |
+| หยุด poll เมื่อแท็บซ่อน (`document.hidden`) | แท็บพื้นหลัง/ปิดหน้าจอ = ไม่มี traffic, กลับมาเปิดจะรีเฟรชทันที |
+| กราฟหน้า detail รีเฟรชทุก 60 วิ (overview ยัง 30 วิ) | ลด traffic ของ history endpoint ครึ่งหนึ่ง |
+| ไม่ใส่ `broker_time` ใน `/api/latest` | ETag ไม่เปลี่ยนทุกวินาที (frontend คำนวณนาฬิกา server เองจาก `broker_offset`) |
+
+> EA ยัง POST ทุก 60 วิ/บัญชี (~1.3 KB/ครั้ง) — เป็น traffic หลัก unavoidable; ถ้าต้องลดอีกให้เพิ่ม `InpTimerInterval` ใน EA
+
+---
+
 ## หมายเหตุ
 
 - `snapshots` เก็บสูงสุด `MAX_HISTORY = 100000` แถวต่อ account (ลบเก่าอัตโนมัติเมื่อรับข้อมูลใหม่)

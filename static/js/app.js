@@ -4,8 +4,30 @@ const API = '';
     let charts = {};
     let refreshTimer = 30;
     let countdownInterval;
+    let detailRefreshCounter = 0;   // กราฟในหน้า detail รีเฟรชทุก 60 วิ (ประหยัด bandwidth)
     let latestAccountsCache = {}; // เก็บข้อมูล latest แต่ละ account
     let currentTab = 'overview';
+
+    // ===== ETag cache (ประหยัด bandwidth: server ตอบ 304 ไม่มี body เมื่อข้อมูลไม่เปลี่ยน) =====
+    const _etagStore = new Map();   // url -> { etag, data }
+    async function fetchJSON(url){
+      const hit = _etagStore.get(url);
+      const headers = {};
+      if(hit && hit.etag) headers['If-None-Match'] = hit.etag;
+      let res;
+      try {
+        res = await fetch(url, { headers });
+      } catch(e){
+        if(hit) return hit.data;   // เน็ตหลุด → ใช้ค่าเดิม
+        throw e;
+      }
+      if(res.status === 304 && hit) return hit.data;
+      if(!res.ok) throw new Error('HTTP ' + res.status);
+      const data = await res.json();
+      const etag = (res.headers && res.headers.get) ? res.headers.get('ETag') : null;
+      if(etag) _etagStore.set(url, { etag, data });
+      return data;
+    }
 
     // === แยกบัญชีจริง / ทดลอง ===
     const MODES = ['real','demo','all'];
@@ -243,12 +265,16 @@ const API = '';
         if(el) el.textContent=refreshTimer+'s';
         if(refreshTimer<=0){
           refreshTimer=30;
+          if(document.hidden) return;   // ไม่ poll ตอนแท็บถูกซ่อน/ไม่มีใครดู → ประหยัด bandwidth
           loadOverview();
-          if(selectedAlias) refreshDetail();
+          detailRefreshCounter = (detailRefreshCounter + 1) % 2;
+          if(selectedAlias && detailRefreshCounter === 0) refreshDetail();   // กราฟรีเฟรชทุก 60 วิ
         }
       },1000);
     }
     startCountdown();
+    // เปิดแท็บกลับมา → รีเฟรชทันที
+    document.addEventListener('visibilitychange', ()=>{ if(!document.hidden) refreshTimer = 1; });
 
     // ใช้โหมด + สีพื้นหลังที่บันทึกไว้ ตั้งแต่โหลดหน้า (ต้องอยู่หลังการประกาศ $)
     updateModeButtons();
@@ -337,14 +363,13 @@ const API = '';
         setFreshness('loading');
       }
 
-      // 1) ยิง /api/latest + /api/realized-profits พร้อมกัน
-      const realizedPromise = fetch(API+'/api/realized-profits'+apiQs())
-        .then(r=>r.json()).catch(()=>null);
+      // 1) ยิง /api/latest + /api/realized-profits พร้อมกัน (มี ETag → 304 เมื่อไม่เปลี่ยน)
+      const realizedPromise = fetchJSON(API+'/api/realized-profits'+apiQs())
+        .catch(()=>null);
 
       let allAccounts=[];
       try {
-        const res=await fetch(API+'/api/latest'+apiQs());
-        allAccounts=await res.json();
+        allAccounts = await fetchJSON(API+'/api/latest'+apiQs());
       } catch(e) {}
       
       const accounts = showHidden?allAccounts:allAccounts.filter(a=>a.active!==0);
@@ -477,7 +502,7 @@ const API = '';
       }).catch(e=>console.error('Failed to load realized stats',e));
 
       // 2. Fetch /api/alltime asynchronously and update the banner later
-      fetch(API+'/api/alltime'+apiQs()).then(r=>r.json()).then(atData => {
+      fetchJSON(API+'/api/alltime'+apiQs()).then(atData => {
         const activeAliases=new Set(accounts.map(a=>a.alias));
         const activeAtData=atData.filter(d=>activeAliases.has(d.alias));
         if(activeAtData.length && $('alltime-banner') && $('alltime-grid')){
@@ -509,22 +534,24 @@ const API = '';
 
     async function refreshDetail() {
       if(!selectedAlias) return;
-      $('dp-title').innerHTML=selectedAlias+' <span class="spinner"></span>';
+      const titleEl = $('dp-title');
+      if(!titleEl) return;   // อยู่คนละแท็บแล้ว ไม่ต้องโหลดกราฟ
+      titleEl.innerHTML=selectedAlias+' <span class="spinner"></span>';
 
-      let hist, stats={}, at={};
+      // ใช้ fetchJSON (ETag → 304 ประหยัด bandwidth) + ไม่ให้ error ทำให้กราฟพัง
+      const safe = (url) => fetchJSON(url).catch(()=>null);
+      let hist={data:[]}, stats={}, at={};
 
       if(detailHours===0){
         // ALL-TIME
         try {
-          const [hRes,sRes,aRes]=await Promise.all([
-            fetch(`${API}/api/history_all/${selectedAlias}?limit=2000&field=balance,equity,drawdown_pct,profit,open_orders,total_lots,ts,withdrawal`),
-            fetch(`${API}/api/stats/${selectedAlias}?days=3650`),
-            fetch(`${API}/api/alltime/${selectedAlias}`)
+          const [h,s,a]=await Promise.all([
+            safe(`${API}/api/history_all/${selectedAlias}?limit=2000&field=balance,equity,drawdown_pct,profit,open_orders,total_lots,ts,withdrawal`),
+            safe(`${API}/api/stats/${selectedAlias}?days=3650`),
+            safe(`${API}/api/alltime/${selectedAlias}`)
           ]);
-          hist=await hRes.json();
-          if(sRes.ok) stats=await sRes.json();
-          if(aRes.ok) at=await aRes.json();
-        } catch(e){ $('dp-title').textContent=selectedAlias; return; }
+          hist = h || hist; stats = s || {}; at = a || {};
+        } catch(e){ titleEl.textContent=selectedAlias; return; }
       } else {
         const hrs=detailHours;
         const endNow=new Date();
@@ -533,15 +560,13 @@ const API = '';
         const startISO=shiftIsoForBroker(toBangkokISO(startNow), selectedAlias);
         const endISO=shiftIsoForBroker(toBangkokISO(endNow), selectedAlias);
         try {
-          const [hRes,sRes,aRes]=await Promise.all([
-            fetch(`${API}/api/history/${selectedAlias}?start=${startISO}&end=${endISO}&limit=2000&field=balance,equity,drawdown_pct,profit,open_orders,total_lots,ts,withdrawal`),
-            fetch(`${API}/api/stats/${selectedAlias}?days=${Math.max(1,Math.ceil(hrs/24))}`),
-            fetch(`${API}/api/alltime/${selectedAlias}`)
+          const [h,s,a]=await Promise.all([
+            safe(`${API}/api/history/${selectedAlias}?start=${startISO}&end=${endISO}&limit=2000&field=balance,equity,drawdown_pct,profit,open_orders,total_lots,ts,withdrawal`),
+            safe(`${API}/api/stats/${selectedAlias}?days=${Math.max(1,Math.ceil(hrs/24))}`),
+            safe(`${API}/api/alltime/${selectedAlias}`)
           ]);
-          hist=await hRes.json();
-          if(sRes.ok) stats=await sRes.json();
-          if(aRes.ok) at=await aRes.json();
-        } catch(e){ $('dp-title').textContent=selectedAlias; return; }
+          hist = h || hist; stats = s || {}; at = a || {};
+        } catch(e){ titleEl.textContent=selectedAlias; return; }
       }
 
       $('dp-title').textContent=selectedAlias+(detailHours===0?' (ALL TIME)':'');
@@ -650,8 +675,7 @@ const API = '';
       end=shiftIsoForBroker(end, alias);
       const wrap=$('history-table-wrap');
       wrap.innerHTML='<div style="text-align:center;padding:30px;color:var(--muted)">กำลังโหลด...</div>';
-      const res=await fetch(`${API}/api/history/${alias}?start=${start}&end=${end}&limit=${limit}&field=balance,equity,profit,drawdown_pct,equity_dd_pct,margin_level,open_orders,total_lots,buy_lots,sell_lots,ts,withdrawal,net_deposit`);
-      const hist=await res.json();
+      const hist=await fetchJSON(`${API}/api/history/${alias}?start=${start}&end=${end}&limit=${limit}&field=balance,equity,profit,drawdown_pct,equity_dd_pct,margin_level,open_orders,total_lots,buy_lots,sell_lots,ts,withdrawal,net_deposit`).catch(()=>({data:[]}));
       const data=(hist.data||[]).reverse();
       if(!data.length){wrap.innerHTML='<div class="empty"><p>ไม่มีข้อมูลในช่วงเวลานี้</p></div>';return;}
       wrap.innerHTML=`
@@ -689,8 +713,7 @@ const API = '';
       let end=$('detail-end').value;
       if(start&&start.length===16) start+=':00';
       if(end&&end.length===16) end+=':59';
-      const res=await fetch(`${API}/api/history/${alias}?start=${start}&end=${end}&limit=2000&field=balance,equity,drawdown_pct,equity_dd_pct,profit,open_orders,buy_orders,sell_orders,total_lots,buy_lots,sell_lots,margin_level,free_margin,ts,withdrawal,net_deposit`);
-      const hist=await res.json();
+      const hist=await fetchJSON(`${API}/api/history/${alias}?start=${start}&end=${end}&limit=2000&field=balance,equity,drawdown_pct,equity_dd_pct,profit,open_orders,buy_orders,sell_orders,total_lots,buy_lots,sell_lots,margin_level,free_margin,ts,withdrawal,net_deposit`).catch(()=>({data:[]}));
       const data=hist.data||[];
       const wrap=$('detail-tab-content');
       if(!data.length){wrap.innerHTML='<div class="empty"><p>ไม่มีข้อมูลในช่วงเวลานี้</p></div>';return;}
@@ -752,8 +775,7 @@ const API = '';
     }
 
     async function loadSettings() {
-      const res=await fetch(API+'/api/accounts'+apiQs());
-      const accounts=await res.json();
+      const accounts=await fetchJSON(API+'/api/accounts'+apiQs());
       const wrap=$('settings-content');
 
       const colorCard = `
@@ -844,8 +866,7 @@ const API = '';
     }
 
     async function populateAccountSelects() {
-      const res=await fetch(API+'/api/accounts'+apiQs());
-      const accounts=await res.json();
+      const accounts=await fetchJSON(API+'/api/accounts'+apiQs());
       const opts=accounts.map(a=>`<option value="${a.alias}">${a.display_name||a.alias}</option>`).join('');
       ['detail-account-sel','hist-account-sel','pnl-account-sel'].forEach(id=>{
         const sel=$(id);
@@ -864,15 +885,14 @@ const API = '';
     // === ALERTS TAB ===
     async function loadAlertsTab() {
       try {
-        const res=await fetch(API+'/api/alerts/settings');
-        const s=await res.json();
+        const s=await fetchJSON(API+'/api/alerts/settings');
         $('tg-global-enabled').checked=!!s.global_enabled;
         $('tg-chatid').value=s.chat_id||'';
         $('tg-status').innerHTML=s.has_token
           ?'<span style="color:var(--green)">✅ Bot Token ตั้งค่าแล้ว</span>'
           :'<span style="color:var(--yellow)">⚠️ ยังไม่ได้ตั้งค่า Bot Token</span>';
 
-        const accs=await (await fetch(API+'/api/latest'+apiQs())).json();
+        const accs=await fetchJSON(API+'/api/latest'+apiQs());
         const accSettings=s.account_settings||{};
         const wrap=$('account-alert-settings');
         const active=accs.filter(a=>a.active!==0);
@@ -1039,8 +1059,7 @@ const API = '';
         $('pnl-calendar-grid').innerHTML = '<div class="empty" style="grid-column: 1/-1;"><div class="spinner"></div><p>กำลังโหลดข้อมูล...</p></div>';
         
         try {
-          const res = await fetch(`${API}/api/pnl/calendar/${alias}?year=${year}`);
-          pnlYearlyCache = await res.json();
+          pnlYearlyCache = await fetchJSON(`${API}/api/pnl/calendar/${alias}?year=${year}`);
         } catch (e) {
           console.error(e);
           $('pnl-calendar-grid').innerHTML = '<div class="empty" style="grid-column: 1/-1;"><p style="color:var(--red)">เกิดข้อผิดพลาดในการโหลดข้อมูล</p></div>';
