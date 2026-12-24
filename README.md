@@ -76,12 +76,12 @@ python server.py
 2. Compile ใน MetaEditor
 3. MT5 → Tools → Options → Expert Advisors:
    - ✅ Allow automated trading
-   - ✅ Allow WebRequest for listed URL → เพิ่ม `https://mt5server-f4mxxggi.back4.app` (หรือ `http://127.0.0.1:8000` ถ้ารันในเครื่อง)
+   - ✅ Allow WebRequest for listed URL → เพิ่ม `https://richproxmox.tail10c5f6.ts.net` (หรือ `http://127.0.0.1:8000` ถ้ารันในเครื่อง)
 4. ลาก EA ลง Chart แล้วตั้งค่า:
 
 | Parameter | ตัวอย่าง | คำอธิบาย |
 |---|---|---|
-| `InpServerURL` | `https://mt5server-f4mxxggi.back4.app/api/data` | ปลายทาง |
+| `InpServerURL` | `https://richproxmox.tail10c5f6.ts.net/api/data` | ปลายทาง |
 | `InpAccountAlias` | `BTC_216` | ชื่อบัญชีที่แสดงบน Dashboard (ต้องไม่ซ้ำ) |
 | `InpSecretKey` | `mysecretkey` | ต้องตรงกับ `SECRET_KEY` บน server |
 | `InpInitialBalance` | `4200.0` | ทุนเริ่มต้น |
@@ -190,6 +190,55 @@ EA (ตั้งแต่ v2.00) รวมความสามารถขอ�
 
 ---
 
+## Deploy บน Proxmox + Tailscale Funnel (ปัจจุบัน)
+
+โฮสต์จริง: Proxmox VE 9.2.2 — `rich` (Tailscale `100.99.9.55` / LAN `192.168.30.55`)
+
+| รายการ | ค่า |
+|---|---|
+| Container | CT **201** `mt5server` — Ubuntu 24.04, 1 vCPU, 512MB RAM, 4GB disk, IP `192.168.30.201/24` |
+| โค้ด | `/opt/mt5server` (clone จาก GitHub repo นี้, รันด้วย user `mt5server`) |
+| Virtualenv | `/opt/mt5server/.venv` (Python 3.12) |
+| Service | `mt5server.service` (systemd, enabled, Restart=always, MemoryMax=400M) |
+| พอร์ต | `0.0.0.0:8000` (LAN) |
+| Env | `/etc/mt5server.env` (chmod 600) — `DATABASE_URL`, `SECRET_KEY`, `SECRET_KEY_OLD` |
+| Public URL | **https://richproxmox.tail10c5f6.ts.net** (Tailscale Funnel บน host → `http://192.168.30.201:8000`) |
+| EA URL | `https://richproxmox.tail10c5f6.ts.net/api/data` |
+
+### คำสั่งจัดการ (รันบน Proxmox host ผ่าน SSH)
+
+```bash
+# ดูสถานะ / log
+pct exec 201 -- systemctl status mt5server
+pct exec 201 -- journalctl -u mt5server -f
+
+# อัปเดตโค้ดจาก GitHub + restart + รอ health (สคริปต์ที่เตรียมไว้)
+mt5server-update
+
+# restart อย่างเดียว
+pct exec 201 -- systemctl restart mt5server
+
+# Shell เข้า CT
+pct enter 201
+```
+
+### Tailscale Funnel
+
+```bash
+tailscale funnel status                       # ดู config (443 -> http://192.168.30.201:8000)
+tailscale funnel --bg --yes http://192.168.30.201:8000
+tailscale funnel reset                        # ปิด funnel
+```
+
+> หมายเหตุ:
+> - CGNAT → ใช้ Funnel (outbound tunnel) ไม่ต้อง forward port; Funnel มี bandwidth limit แบบไม่เปิดเผยแต่ทราฟฟิกแอปนี้เบา (~1–1.5 GB/เดือน)
+> - CT 200 `mt5ctl-central` เป็นบริการแยกต่างหาก (Funnel `https://mt5ctl-central.tail10c5f6.ts.net`) ไม่เกี่ยวกับ repo นี้
+> - หลัง deploy/restart แอปใช้เวลา ~8 วิ ในการ warm cache + DB pool ก่อนตอบ `/health`
+> - ถ้า host reboot: CT `onboot: 1`, systemd `enabled` → กลับมาเอง; Funnel ของ tailscaled ยังอยู่
+> - แก้ `SECRET_KEY`/`DATABASE_URL` ใน CT: `pct exec 201 -- nano /etc/mt5server.env` แล้ว `systemctl restart mt5server`
+
+---
+
 ## Deploy บน Render
 
 ค่าที่ใช้จริง (service ถูกสร้างด้วยมือ ไม่ได้ผูกกับ Blueprint):
@@ -220,7 +269,7 @@ render logs --resources srv-d99k3o28qa3s73d61fgg --tail
 
 ---
 
-## Deploy บน Back4App Containers (ฟรี 100 GB + ซับโดเมน `*.b4a.run`)
+## Deploy บน Back4App Containers (ทดลองเท่านั้น — Free หยุดหลัง 60 นาที)
 
 repo มี `Dockerfile` และ `.dockerignore` พร้อมแล้ว (พอร์ต 8080, 1 worker)
 

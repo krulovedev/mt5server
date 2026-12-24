@@ -25,7 +25,7 @@
 //| Inputs                                                           |
 //+------------------------------------------------------------------+
 input group "=== Server ==="
-input string   InpServerURL      = "https://mt5server-f4mxxggi.back4.app/api/data"; // Server URL
+input string   InpServerURL      = "https://richproxmox.tail10c5f6.ts.net/api/data"; // Server URL
 input string   InpAccountAlias   = "MyAccount_01";                   // Account Alias
 input string   InpSecretKey      = "mt5_j74aWQrSrEgH7gX7pLCXgka9dnbi";                    // Secret Key
 input double   InpInitialBalance = 10000.0;                          // ทุนเริ่มต้น (Initial Balance)
