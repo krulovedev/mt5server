@@ -216,6 +216,34 @@ render deploys create srv-d99k3o28qa3s73d61fgg   # สั่ง deploy ใหม
 render logs --resources srv-d99k3o28qa3s73d61fgg --tail
 ```
 
+> ⚠️ Render Hobby ฟรี 5 GB bandwidth/เดือน — เกินแล้ว workspace ถูก suspend (ดูหัวข้อ "ประหยัด bandwidth")
+
+---
+
+## Deploy บน Back4App Containers (ฟรี 100 GB + ซับโดเมน `*.b4a.run`)
+
+repo มี `Dockerfile` และ `.dockerignore` พร้อมแล้ว (พอร์ต 8080, 1 worker)
+
+### ขั้นตอน
+
+1. เข้า https://www.back4app.com → **Create new app** → เลือก **Containers / Web Deployment**
+2. เชื่อม GitHub repo `krulovedev/mt5server` (Branch: `main`, Root: `/`)
+3. ตั้ง **Environment Variables** (ต้องเป็นตัวพิมพ์ใหญ่ทั้งหมด):
+   | Key | Value |
+   |---|---|
+   | `DATABASE_URL` | Supabase pooler URL (5432) |
+   | `SECRET_KEY` | คีย์ล่าสุดของ EA |
+   | `SECRET_KEY_OLD` | `mysecretkey` (ถ้ายังมี EA เก่า) |
+4. กด **Create App** → รอ build/Deploy
+5. เปิด URL ที่ได้: `https://<appname>-<username>.b4a.run`
+   - ตรวจ `https://<...>.b4a.run/health` ต้องได้ `{"status":"ok", ...}`
+6. แก้ EA ทุกตัว: `InpServerURL = https://<...>.b4a.run/api/data`
+   + เพิ่ม URL ใน *Tools → Options → Expert Advisors → Allow WebRequest*
+7. (ทางเลือก) ใช้โดเมนเอง: App → Settings → Domain → ใส่โดเมน → ตั้ง CNAME ไปที่ `<id>.custom.b4a.run`
+
+> Free plan: 0.25 CPU / 256 MB RAM / 100 GB transfer · ไม่ต้องใช้บัตร
+> แอปใช้ RAM ~66 MB (วัดจาก process) จึงพอใน 256 MB
+
 ---
 
 ## การเปลี่ยน `SECRET_KEY` (rotate) โดยไม่ให้ EA หลุด
