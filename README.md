@@ -76,12 +76,12 @@ python server.py
 2. Compile ใน MetaEditor
 3. MT5 → Tools → Options → Expert Advisors:
    - ✅ Allow automated trading
-   - ✅ Allow WebRequest for listed URL → เพิ่ม `https://mt5server-ar7z.onrender.com` (หรือ `http://127.0.0.1:8000` ถ้ารันในเครื่อง)
+   - ✅ Allow WebRequest for listed URL → เพิ่ม `https://mt5server-f4mxxggi.back4.app` (หรือ `http://127.0.0.1:8000` ถ้ารันในเครื่อง)
 4. ลาก EA ลง Chart แล้วตั้งค่า:
 
 | Parameter | ตัวอย่าง | คำอธิบาย |
 |---|---|---|
-| `InpServerURL` | `https://mt5server-ar7z.onrender.com/api/data` | ปลายทาง |
+| `InpServerURL` | `https://mt5server-f4mxxggi.back4.app/api/data` | ปลายทาง |
 | `InpAccountAlias` | `BTC_216` | ชื่อบัญชีที่แสดงบน Dashboard (ต้องไม่ซ้ำ) |
 | `InpSecretKey` | `mysecretkey` | ต้องตรงกับ `SECRET_KEY` บน server |
 | `InpInitialBalance` | `4200.0` | ทุนเริ่มต้น |
