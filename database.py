@@ -23,7 +23,7 @@ SECRET_KEYS = {k.strip() for k in [SECRET_KEY, *os.getenv("SECRET_KEY_OLD", "").
 TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "")
 TELEGRAM_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID", "")
 
-MAX_HISTORY = int(os.getenv("MAX_HISTORY", "30000"))   # ต่อ alias (~21 วันที่ส่งทุก 1 นาที) — คุมไม่ให้ DB เกิน 500MB free tier
+MAX_HISTORY = int(os.getenv("MAX_HISTORY", "20000"))   # ต่อ alias (~14 วันที่ส่งทุก 1 นาที) — เผื่อ headroom ให้ DB ไม่เกิน 500MB free tier
 TZ_BANGKOK = pytz.timezone('Asia/Bangkok')
 
 pool: asyncpg.Pool = None
