@@ -194,6 +194,9 @@ EA (ตั้งแต่ v2.00) รวมความสามารถขอ�
 
 โฮสต์จริง: Proxmox VE 9.2.2 — `rich` (Tailscale `100.99.9.55` / LAN `192.168.30.55`)
 
+> **ฐานข้อมูลปัจจุบัน: PostgreSQL 16 บน CT 202 `mt5-db` (`192.168.30.202:5432`, db `mt5server`, user `mt5`)** — ย้ายข้อมูลจาก Supabase เมื่อ 29 ธ.ค. 2026 (Supabase เก็บไว้เป็นสำเนาเย็น; `DATABASE_URL` เดิมสำรองที่ `/root/mt5server.env.supabase.bak` ใน CT 201)
+> Backup อัตโนมัติ: `pg_dump -Fc | gzip` รายวัน 03:15 → `/var/backups/mt5db/` เก็บ 7 วัน (`/etc/cron.d/mt5db-backup`, script `/usr/local/bin/mt5-db-backup.sh`)
+
 | รายการ | ค่า |
 |---|---|
 | Container | CT **201** `mt5server` — Ubuntu 24.04, 1 vCPU, 512MB RAM, 4GB disk, IP `192.168.30.201/24` |
