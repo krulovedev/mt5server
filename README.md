@@ -338,7 +338,9 @@ Render Hobby workspace ใช้ traffic ขาออกฟรี 5 GB ถ้า
 
 ## หมายเหตุ
 
-- `snapshots` เก็บสูงสุด `MAX_HISTORY = 100000` แถวต่อ account (ลบเก่าอัตโนมัติเมื่อรับข้อมูลใหม่)
+- `snapshots` เก็บย้อนหลัง `MAX_HISTORY` แถว/บัญชี (ค่า default ในโค้ด 20,000; ที่รันจริงตั้ง `MAX_HISTORY=1000000` ≈ **694 วัน ~1.9 ปี** ต่อบัญชี) — ลบแถวเก่าเกินโดย background `cleanup_old_snapshots()` ทุก 15 นาที (ไม่ลบถ้ายังไม่เกิน)
+- CT 202 `mt5-db`: ดิสก์ **28 GB** (ขยายจาก 8 GB เมื่อ 29 ธ.ค. 2026) — พอสำหรับ 15M แถว (~10 GB) + backup 7 วัน (~4 GB)
+- ถ้าดิสก์เริ่มตึง: `pct resize 202 rootfs +10G` แล้ว `resize2fs` (Proxmox ทำให้อัตโนมัติ) และ/หรือลด `MAX_HISTORY` ใน `/etc/mt5server.env` ของ CT 201
 - Supabase free tier จะ pause ถ้าไม่มี activity ~7 วัน — EA ที่ส่งข้อมูลสม่ำเสมอป้องกันเรื่องนี้ได้
 - อย่า commit `.env` หรือ `DATABASE_URL` ลง git
 
