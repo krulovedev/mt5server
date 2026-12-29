@@ -7,6 +7,8 @@ import asyncio
 from datetime import datetime
 import os
 import time
+import base64
+import secrets
 
 import database as db
 from routers import data, accounts, history, alerts
@@ -26,6 +28,30 @@ app.add_middleware(
 
 # บีบอัด response (JSON/HTML/JS/CSS) เพื่อประหยัด bandwidth ของ Render
 app.add_middleware(GZipMiddleware, minimum_size=400, compresslevel=6)
+
+# ===== ป้องกันหน้า Dashboard ด้วย Basic Auth (เปิดเมื่อตั้ง DASH_USER + DASH_PASS) =====
+# ยกเว้น /api/data (EA ใช้ secret ใน body) และ /health (monitoring)
+DASH_USER = os.getenv("DASH_USER", "")
+DASH_PASS = os.getenv("DASH_PASS", "")
+
+@app.middleware("http")
+async def dashboard_basic_auth(request, call_next):
+    if DASH_USER and DASH_PASS:
+        path = request.url.path
+        if path != "/api/data" and path != "/health":
+            auth = request.headers.get("authorization", "")
+            ok = False
+            if auth[:6].lower() == "basic ":
+                try:
+                    raw = base64.b64decode(auth[6:]).decode("utf-8")
+                    user, _, pw = raw.partition(":")
+                    ok = secrets.compare_digest(user, DASH_USER) and secrets.compare_digest(pw, DASH_PASS)
+                except Exception:
+                    ok = False
+            if not ok:
+                return JSONResponse(status_code=401, content={"detail": "Unauthorized"},
+                                    headers={"WWW-Authenticate": 'Basic realm="MT5 Monitor"'})
+    return await call_next(request)
 
 # Include Routers
 app.include_router(data.router)
@@ -130,11 +156,22 @@ async def alert_monitor_loop():
 async def realized_refresh_loop():
     """คำนวณ realized profit ล่วงหน้าต่อเนื่อง เพื่อให้ /api/latest ตอบพร้อมค่าได้ทันที"""
     while True:
-        await asyncio.sleep(10)
+        await asyncio.sleep(15)
         try:
             await accounts.refresh_realized()
         except Exception as e:
             print(f"[Realized Loop Error] {e}")
+
+
+async def cleanup_loop():
+    """ลบ snapshot เก่าเกิน MAX_HISTORY ต่อ alias เป็นรอบ (เริ่มหลัง 60 วิ แล้วทุก 15 นาที)"""
+    await asyncio.sleep(60)
+    while True:
+        try:
+            await db.cleanup_old_snapshots()
+        except Exception as e:
+            print(f"[Cleanup Loop Error] {e}")
+        await asyncio.sleep(900)
 
 
 @app.on_event("startup")
@@ -146,6 +183,7 @@ async def startup():
     print(f"[Realized] prewarmed {len(accounts._realized_cache)} accounts in {time.time()-t0:.2f}s")
     asyncio.create_task(alert_monitor_loop())
     asyncio.create_task(realized_refresh_loop())
+    asyncio.create_task(cleanup_loop())
     print("[System] API Server กำลังทำงาน...")
 
 @app.on_event("shutdown")
@@ -157,9 +195,13 @@ async def shutdown():
 # ===========================
 @app.get("/health")
 async def health():
-    try:
+    async def _ping():
         async with db.pool.acquire() as conn:
             await conn.fetchval("SELECT 1")
+
+    try:
+        # ต้องตอบเร็วเสมอ — ถ้า DB ไม่ตอบภายใน 5 วิ ถือว่า degraded (ไม่ปล่อยให้ request ค้าง)
+        await asyncio.wait_for(_ping(), timeout=5)
         return {"status": "ok", "db": "up", "time": datetime.now(db.TZ_BANGKOK).isoformat()}
     except Exception as e:
         return JSONResponse(status_code=503, content={"status": "degraded", "db": "down", "error": str(e)})

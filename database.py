@@ -23,7 +23,7 @@ SECRET_KEYS = {k.strip() for k in [SECRET_KEY, *os.getenv("SECRET_KEY_OLD", "").
 TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "")
 TELEGRAM_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID", "")
 
-MAX_HISTORY = 100000
+MAX_HISTORY = int(os.getenv("MAX_HISTORY", "30000"))   # ต่อ alias (~21 วันที่ส่งทุก 1 นาที) — คุมไม่ให้ DB เกิน 500MB free tier
 TZ_BANGKOK = pytz.timezone('Asia/Bangkok')
 
 pool: asyncpg.Pool = None
@@ -161,6 +161,7 @@ async def init_db(conn: asyncpg.Connection):
         CREATE INDEX IF NOT EXISTS idx_snap_alias_ts ON snapshots(alias, ts DESC);
         CREATE INDEX IF NOT EXISTS idx_snap_ts ON snapshots(ts DESC);
         CREATE INDEX IF NOT EXISTS idx_snap_acct_num ON snapshots(account_number, ts DESC);
+        CREATE INDEX IF NOT EXISTS idx_snap_alias_id ON snapshots(alias, id);
     """)
 
     # 5) unique index กัน account_number ซ้ำ (ถ้าสร้างไม่ได้ให้ข้าม)
@@ -188,7 +189,19 @@ async def get_db_pool():
     import ssl
     # ไม่ผูก init=init_db กับทุก connection (เดิม migration รันซ้ำทุกครั้งที่เปิด connection ใหม่)
     # max_size 5 — Supabase session pooler (free) จำกัด clients รวม 15 ต่อโปรเจกต์
-    kwargs = {"min_size": 1, "max_size": 5}
+    # timeout กัน transaction/connection ค้าง (เคยเกิด idle in transaction ถือ lock จนระบบค้าง)
+    kwargs = {
+        "min_size": 1,
+        "max_size": 5,
+        "timeout": 15,                        # connect timeout
+        "command_timeout": 30,                # คำสั่งค้างเกิน 30 วิ → ยกเลิกฝั่ง client
+        "max_inactive_connection_lifetime": 120.0,  # รีไซเคิล connection ที่ว่าง
+        "server_settings": {
+            "application_name": "mt5server",
+            "statement_timeout": "25000",     # query ค้างเกิน 25 วิ → ยกเลิก
+            "idle_in_transaction_session_timeout": "20000",  # กัน idle in transaction ค้างถือ lock
+        },
+    }
     if "supabase.co" in DATABASE_URL or "supabase.com" in DATABASE_URL:
         kwargs["statement_cache_size"] = 0
         ssl_ctx = ssl.create_default_context()
@@ -318,6 +331,39 @@ async def get_broker_offsets(force: bool = False) -> Dict[str, int]:
 def invalidate_broker_offsets():
     _broker_cache["ts"]  = 0.0
     _broker_cache["map"] = {}
+
+async def cleanup_old_snapshots():
+    """
+    ลบ snapshot เก่าเกิน MAX_HISTORY ต่อ alias — ทำเป็นงาน background เป็นรอบ
+    (เดิมทำในทุก POST /api/data ภายใน transaction เดียวกับ insert ทำให้ transaction ยาว/ถือ lock นาน)
+    """
+    if pool is None:
+        return
+    try:
+        async with pool.acquire() as conn:
+            aliases = [r["alias"] for r in await conn.fetch("SELECT DISTINCT alias FROM snapshots")]
+            for alias in aliases:
+                cnt = await conn.fetchval("SELECT count(*) FROM snapshots WHERE alias=$1", alias)
+                excess = int(cnt or 0) - MAX_HISTORY
+                if excess <= 0:
+                    continue
+                # ลบทีละชุดเล็ก ๆ กัน transaction ยาว/bloat
+                while excess > 0:
+                    status = await conn.execute(
+                        """DELETE FROM snapshots WHERE id IN (
+                               SELECT id FROM snapshots WHERE alias=$1 ORDER BY id ASC LIMIT $2
+                           )""",
+                        alias, min(excess, 5000)
+                    )
+                    try:
+                        deleted = int((status or "DELETE 0").split()[-1])
+                    except Exception:
+                        deleted = 0
+                    if deleted <= 0:
+                        break
+                    excess -= deleted
+    except Exception as e:
+        print("[DB] cleanup_old_snapshots error:", e)
 
 async def close_db_pool():
     global pool

@@ -46,6 +46,9 @@ async def receive_data(payload: MT5DataPayload):
 
     async with db.pool.acquire() as conn:
         async with conn.transaction():
+            # กันรอ lock นาน (ถ้ามี transaction อื่นค้างอยู่ → fail เร็วภายใน 5 วิ)
+            await conn.execute("SET LOCAL lock_timeout = '5000ms'")
+
             # ป้องกัน alias ซ้ำซ้อนสำหรับ account_number เดียวกัน
             existing_account = await conn.fetchrow(
                 "SELECT alias FROM accounts WHERE account_number = $1", payload.account_number
@@ -94,14 +97,8 @@ async def receive_data(payload: MT5DataPayload):
                 *ext_vals
             )
 
-            # ลบข้อมูลเก่าเกิน MAX_HISTORY ต่อ account
-            await conn.execute("""
-                DELETE FROM snapshots
-                WHERE alias = $1 AND id NOT IN (
-                    SELECT id FROM snapshots WHERE alias = $1
-                    ORDER BY id DESC LIMIT $2
-                )
-            """, payload.alias, db.MAX_HISTORY)
+            # NOTE: การลบ snapshot เก่าเกิน MAX_HISTORY ย้ายไปทำใน background loop
+            # (db.cleanup_old_snapshots) แทนการทำทุก request เพื่อลดเวลา/ล็อกใน transaction
 
         # ดึง display_name และ active จาก DB (ในรายการเดิม)
         acc_row = await conn.fetchrow(

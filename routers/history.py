@@ -45,9 +45,14 @@ async def get_history(
 
     cols = ", ".join(fields)
 
+    # เอา N แถวล่าสุดในช่วงเวลา (ไม่ใช่ N แถวแรกสุด) แล้วเรียง ascending สำหรับกราฟ
     async with db.pool.acquire() as conn:
         rows = await conn.fetch(
-            f"SELECT {cols} FROM snapshots WHERE alias=$1 AND ts BETWEEN $2 AND $3 ORDER BY ts ASC LIMIT $4",
+            f"""SELECT {cols} FROM (
+                    SELECT {cols} FROM snapshots
+                    WHERE alias=$1 AND ts BETWEEN $2 AND $3
+                    ORDER BY ts DESC LIMIT $4
+                ) sub ORDER BY ts ASC""",
             alias, start, end, limit
         )
     return cached_json(request, {"alias": alias, "count": len(rows), "data": [dict(r) for r in rows]})

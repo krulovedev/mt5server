@@ -67,7 +67,7 @@ async def get_latest(request: Request, mode: str = Query(None, description="real
 _cached_historical = {}           # alias -> baseline (เก็บไว้ debug/อ้างอิง)
 _realized_cache = {}              # alias -> ผลลัพธ์ realized
 _realized_ts = {}                 # alias -> เวลาที่คำนวณ (epoch)
-_REALIZED_TTL = 8.0
+_REALIZED_TTL = 20.0
 
 _BASELINE_SQL = """
 SELECT
