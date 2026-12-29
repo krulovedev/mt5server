@@ -161,11 +161,12 @@ async def init_db(conn: asyncpg.Connection):
             print("Migration error on ts:", e)
 
     # 4) index — สร้างทั้งหมดในครั้งเดียว
+    #    (idx_snap_acct_num ไม่มี query ไหนใช้ → drop เพื่อประหยัด ~18MB + ลด write cost)
     await conn.execute("""
         CREATE INDEX IF NOT EXISTS idx_snap_alias_ts ON snapshots(alias, ts DESC);
         CREATE INDEX IF NOT EXISTS idx_snap_ts ON snapshots(ts DESC);
-        CREATE INDEX IF NOT EXISTS idx_snap_acct_num ON snapshots(account_number, ts DESC);
         CREATE INDEX IF NOT EXISTS idx_snap_alias_id ON snapshots(alias, id);
+        DROP INDEX IF EXISTS idx_snap_acct_num;
     """)
 
     # 5) unique index กัน account_number ซ้ำ (ถ้าสร้างไม่ได้ให้ข้าม)
