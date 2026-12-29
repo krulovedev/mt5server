@@ -96,6 +96,32 @@ const API = '';
       showToast('↺ กลับค่าเริ่มต้นแล้ว');
     }
 
+    // ===== เปลี่ยน Username / Password ของ Dashboard (Basic Auth) =====
+    async function saveAuthCreds(){
+      const cur=$('auth-cur').value;
+      const user=$('auth-user').value.trim();
+      const p1=$('auth-new').value;
+      const p2=$('auth-new2').value;
+      if(!cur){ showToast('กรุณากรอกรหัสผ่านปัจจุบัน','var(--red)'); return; }
+      if(!/^[A-Za-z0-9._-]{3,32}$/.test(user)){ showToast('Username ใช้ได้ 3-32 ตัว (a-z A-Z 0-9 . _ -)','var(--red)'); return; }
+      if(p1.length<6 || p1.length>64){ showToast('Password ใหม่ต้องยาว 6-64 ตัวอักษร','var(--red)'); return; }
+      if(p1!==p2){ showToast('ยืนยัน Password ใหม่ไม่ตรงกัน','var(--red)'); return; }
+      try {
+        const res = await fetch(API+'/api/settings/auth', {
+          method:'POST', headers:{'Content-Type':'application/json'},
+          body: JSON.stringify({current_password:cur, username:user, password:p1})
+        });
+        if(res.ok){
+          showToast('✓ เปลี่ยน Username/Password แล้ว — กำลังให้ล็อกอินใหม่...');
+          setTimeout(()=>{ window.location.href = window.location.pathname; }, 1300);
+        } else {
+          let msg='เปลี่ยนไม่สำเร็จ';
+          try{ const j=await res.json(); if(j && j.detail) msg = (typeof j.detail==='string') ? j.detail : msg; }catch(e){}
+          showToast('✗ '+msg,'var(--red)');
+        }
+      } catch(e){ showToast('✗ เปลี่ยนไม่สำเร็จ: '+e.message,'var(--red)'); }
+    }
+
     const $ = id => document.getElementById(id);
     const fmt = (n, d=2) => n==null?'—':(+n).toFixed(d);
     const fmtN = (n, d=2) => {
@@ -778,6 +804,28 @@ const API = '';
       const accounts=await fetchJSON(API+'/api/accounts'+apiQs());
       const wrap=$('settings-content');
 
+      let authUser = '';
+      try { const ai = await fetchJSON(API+'/api/settings/auth'); authUser = (ai && ai.username) || ''; } catch(e){}
+      const safeUser = String(authUser).replace(/&/g,'&amp;').replace(/"/g,'&quot;').replace(/</g,'&lt;');
+      const authCard = `
+    <div class="settings-card">
+      <h3>🔐 Username / Password (เข้า Dashboard)</h3>
+      <div class="form-row"><label>รหัสผ่านปัจจุบัน</label>
+        <input type="password" id="auth-cur" autocomplete="current-password" placeholder="กรอกรหัสผ่านที่ใช้อยู่">
+      </div>
+      <div class="form-row"><label>Username ใหม่</label>
+        <input type="text" id="auth-user" value="${safeUser}" autocomplete="username" maxlength="32">
+      </div>
+      <div class="form-row"><label>Password ใหม่ (6–64 ตัวอักษร)</label>
+        <input type="password" id="auth-new" autocomplete="new-password" maxlength="64">
+      </div>
+      <div class="form-row"><label>ยืนยัน Password ใหม่</label>
+        <input type="password" id="auth-new2" autocomplete="new-password" maxlength="64">
+      </div>
+      <div style="font-size:11px;color:var(--muted);margin-bottom:10px">เก็บเป็น hash (salt + SHA-256) ในฐานข้อมูล — หลังเปลี่ยนระบบจะให้ล็อกอินใหม่ด้วยรหัสใหม่ทันที</div>
+      <button class="btn" onclick="saveAuthCreds()" style="width:100%">💾 เปลี่ยน Username / Password</button>
+    </div>`;
+
       const colorCard = `
     <div class="settings-card">
       <h3>🎨 สีพื้นหลังตามโหมด</h3>
@@ -806,8 +854,8 @@ const API = '';
       </div>
     </div>`;
 
-      if(!accounts.length){wrap.innerHTML=colorCard+'<div class="empty"><p>ยังไม่มี Account ที่ส่งข้อมูลมา</p></div>';return;}
-      wrap.innerHTML=colorCard+accounts.map(acc=>`
+      if(!accounts.length){wrap.innerHTML=authCard+colorCard+'<div class="empty"><p>ยังไม่มี Account ที่ส่งข้อมูลมา</p></div>';return;}
+      wrap.innerHTML=authCard+colorCard+accounts.map(acc=>`
     <div class="settings-card">
       <h3>⚙️ <span>${acc.display_name||acc.alias}</span>
         <span style="font-size:10px;color:var(--muted);font-weight:400">${acc.display_name?'('+acc.alias+')':''}</span>

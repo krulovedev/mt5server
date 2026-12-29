@@ -107,6 +107,10 @@ async def init_db(conn: asyncpg.Connection):
             enabled     BOOLEAN DEFAULT TRUE,
             updated_at  TIMESTAMPTZ DEFAULT NOW()
         );
+        CREATE TABLE IF NOT EXISTS app_settings (
+            key         TEXT PRIMARY KEY,
+            value       TEXT NOT NULL
+        );
     """)
 
     # 2) migrations — เช็กคอลัมน์ทั้งหมดครั้งเดียว แล้ว ALTER เฉพาะที่ขาด
@@ -364,6 +368,36 @@ async def cleanup_old_snapshots():
                     excess -= deleted
     except Exception as e:
         print("[DB] cleanup_old_snapshots error:", e)
+
+# ---- Dashboard credentials (Basic Auth) เก็บใน app_settings ----
+async def get_auth_settings():
+    """คืน (username, salt, pass_hash) ถ้ามีใน DB ไม่งั้น None"""
+    if pool is None:
+        return None
+    try:
+        async with pool.acquire() as conn:
+            rows = await conn.fetch(
+                "SELECT key, value FROM app_settings WHERE key IN ('dash_user','dash_salt','dash_pass_hash')"
+            )
+        m = {r["key"]: r["value"] for r in rows}
+        if m.get("dash_user") and m.get("dash_salt") and m.get("dash_pass_hash"):
+            return m["dash_user"], m["dash_salt"], m["dash_pass_hash"]
+    except Exception as e:
+        print("[DB] get_auth_settings error:", e)
+    return None
+
+async def save_auth_settings(username: str, password: str):
+    """บันทึก credentials ใหม่ (salt + sha256) คืน (username, salt, hash)"""
+    import hashlib, secrets
+    salt = secrets.token_hex(16)
+    h = hashlib.sha256((salt + password).encode("utf-8")).hexdigest()
+    async with pool.acquire() as conn:
+        await conn.executemany(
+            """INSERT INTO app_settings(key, value) VALUES($1, $2)
+               ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value""",
+            [("dash_user", username), ("dash_salt", salt), ("dash_pass_hash", h)],
+        )
+    return username, salt, h
 
 async def close_db_pool():
     global pool

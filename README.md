@@ -338,3 +338,12 @@ Render Hobby workspace ใช้ traffic ขาออกฟรี 5 GB ถ้า
 - `snapshots` เก็บสูงสุด `MAX_HISTORY = 100000` แถวต่อ account (ลบเก่าอัตโนมัติเมื่อรับข้อมูลใหม่)
 - Supabase free tier จะ pause ถ้าไม่มี activity ~7 วัน — EA ที่ส่งข้อมูลสม่ำเสมอป้องกันเรื่องนี้ได้
 - อย่า commit `.env` หรือ `DATABASE_URL` ลง git
+
+### เปลี่ยน Username / Password ของ Dashboard
+
+- หน้าเว็บ -> **ตั้งค่า** -> การ์ด **🔐 Username / Password (เข้า Dashboard)** (กรอกรหัสผ่านปัจจุบัน + ชื่อ/รหัสใหม่)
+- เก็บในตาราง pp_settings ของ Supabase เป็น salt + SHA-256 (ไม่เก็บ plaintext)
+- API: GET /api/settings/auth (ดู username ปัจจุบัน), POST /api/settings/auth {current_password, username, password}
+- ค่าใน DB มาก่อน DASH_USER/DASH_PASS (env ใช้เป็นค่าเริ่มต้นถ้ายังไม่เคยเปลี่ยนผ่านหน้าเว็บ)
+- หลังเปลี่ยนแล้ว เบราว์เซอร์จะถูกถามล็อกอินใหม่ด้วยรหัสใหม่
+- /api/data (EA) และ /health ไม่ต้อง Basic Auth

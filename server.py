@@ -11,7 +11,8 @@ import base64
 import secrets
 
 import database as db
-from routers import data, accounts, history, alerts
+import authsvc
+from routers import data, accounts, history, alerts, settings
 
 # ===========================
 # FASTAPI APP
@@ -29,14 +30,12 @@ app.add_middleware(
 # บีบอัด response (JSON/HTML/JS/CSS) เพื่อประหยัด bandwidth ของ Render
 app.add_middleware(GZipMiddleware, minimum_size=400, compresslevel=6)
 
-# ===== ป้องกันหน้า Dashboard ด้วย Basic Auth (เปิดเมื่อตั้ง DASH_USER + DASH_PASS) =====
+# ===== ป้องกันหน้า Dashboard ด้วย Basic Auth =====
+# credentials: เก็บใน DB (เปลี่ยนได้จากหน้าตั้งค่า) หรือ fallback env DASH_USER/DASH_PASS
 # ยกเว้น /api/data (EA ใช้ secret ใน body) และ /health (monitoring)
-DASH_USER = os.getenv("DASH_USER", "")
-DASH_PASS = os.getenv("DASH_PASS", "")
-
 @app.middleware("http")
 async def dashboard_basic_auth(request, call_next):
-    if DASH_USER and DASH_PASS:
+    if authsvc.enabled():
         path = request.url.path
         if path != "/api/data" and path != "/health":
             auth = request.headers.get("authorization", "")
@@ -45,7 +44,7 @@ async def dashboard_basic_auth(request, call_next):
                 try:
                     raw = base64.b64decode(auth[6:]).decode("utf-8")
                     user, _, pw = raw.partition(":")
-                    ok = secrets.compare_digest(user, DASH_USER) and secrets.compare_digest(pw, DASH_PASS)
+                    ok = authsvc.check(user, pw)
                 except Exception:
                     ok = False
             if not ok:
@@ -58,6 +57,7 @@ app.include_router(data.router)
 app.include_router(accounts.router)
 app.include_router(history.router)
 app.include_router(alerts.router)
+app.include_router(settings.router)
 
 # Mount Static Files (สำหรับ frontend ที่แยกไฟล์)
 # หากคุณใช้ frontend แบบ single page หรือ folder static สามารถตั้งค่าแบบนี้:
@@ -177,6 +177,8 @@ async def cleanup_loop():
 @app.on_event("startup")
 async def startup():
     await db.get_db_pool()
+    auth_src = await authsvc.load(db)
+    print(f"[Auth] dashboard auth from {auth_src} (enabled={authsvc.enabled()})")
     await db.warm_latest_cache()
     t0 = time.time()
     await accounts.refresh_realized(force=True)
